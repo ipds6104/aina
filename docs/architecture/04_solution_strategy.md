@@ -1,8 +1,8 @@
 # 4. Strategi Solusi (Solution Strategy)
 
 > [!INFO] **Architecture Provenance & Freshness**
-> - **Verified Commit**: `0401caa` (branch: `main`)
-> - **Verified Timestamp**: `2026-11-26T13:28:18+07:00`
+> - **Verified Commit**: `8f4ed18` (branch: `main`)
+> - **Verified Timestamp**: `2026-11-30T08:55:52+07:00`
 > - **Tracked Paths**: `src/core/domain/capability.rs`, `src/core/domain/audit/`, `src/core/usecases/process_message/`
 > - **Drift Status**: `verified`
 
