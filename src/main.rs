@@ -85,19 +85,22 @@ async fn main() -> anyhow::Result<()> {
     let persona_path = std::path::PathBuf::from(&config.agent.persona_file);
     let org_path = std::path::PathBuf::from(&config.agent.organization_file);
 
-    let persona_engine = Arc::new(PersonaEngine::with_file_paths(
-        persona_text,
-        org_text,
-        Some(persona_path),
-        Some(org_path),
-        config.agent.admin_jid.clone(),
-        config.app.timezone.clone(),
-        config.app.timezone_offset_hours,
-        config.app.locale.clone(),
-        config.whatsmeow.base_url.clone(),
-        config.whatsmeow.bot_jid.clone(),
-        Some(config.agent.workspace_dir.clone()),
-    ));
+    let persona_engine = Arc::new(
+        PersonaEngine::with_file_paths(
+            persona_text,
+            org_text,
+            Some(persona_path),
+            Some(org_path),
+            config.agent.admin_jid.clone(),
+            config.app.timezone.clone(),
+            config.app.timezone_offset_hours,
+            config.app.locale.clone(),
+            config.whatsmeow.base_url.clone(),
+            config.whatsmeow.bot_jid.clone(),
+            Some(config.agent.workspace_dir.clone()),
+        )
+        .with_bot_lid(config.whatsmeow.bot_lid.clone()),
+    );
 
     // 3. Instantiate Use Cases (Core Application Logic)
     let process_message_usecase = Arc::new(ProcessIncomingMessageUseCase::new(

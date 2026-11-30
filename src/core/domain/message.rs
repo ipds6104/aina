@@ -17,6 +17,8 @@ pub struct QuotedMessage {
     pub id: String,
     pub sender_jid: String,
     pub text: String,
+    #[serde(default)]
+    pub remote_jid: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

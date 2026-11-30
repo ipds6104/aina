@@ -28,12 +28,59 @@ pub fn sanitize_agent_response(raw: &str) -> String {
         }
     }
 
-    let result = cleaned_lines.join("\n").trim().to_string();
+    let result = strip_local_file_links(&cleaned_lines.join("\n")).trim().to_string();
     if result.is_empty() {
-        raw.trim().to_string()
+        strip_local_file_links(raw.trim())
     } else {
         result
     }
+}
+
+/// Strips server-local `file://` Markdown links (`[label](file:///...)` -> `label`)
+/// and bare `file:///...` URIs so WhatsApp/Web users never see broken container paths.
+pub fn strip_local_file_links(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+
+    while i < text.len() {
+        let rest = &text[i..];
+
+        // 1. Match Markdown link `[label](file://...)`
+        if rest.starts_with('[') {
+            if let Some(close_bracket) = rest[1..].find("](") {
+                let label = &rest[1..1 + close_bracket];
+                let after_paren = &rest[1 + close_bracket + 2..];
+                if after_paren.to_ascii_lowercase().starts_with("file://") {
+                    if let Some(close_paren) = after_paren.find(')') {
+                        if !label.contains('\n') {
+                            out.push_str(label);
+                            i += 1 + close_bracket + 2 + close_paren + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Match bare `file:///...` URI
+        if rest.to_ascii_lowercase().starts_with("file:///") {
+            let end = rest
+                .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"' | '\''))
+                .unwrap_or(rest.len());
+            let path_part = &rest["file://".len()..end];
+            if let Some(basename) = path_part.rsplit('/').next().filter(|s| !s.is_empty()) {
+                out.push_str(basename);
+            }
+            i += end;
+            continue;
+        }
+
+        let ch = rest.chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out
 }
 
 pub fn strip_system_message_blocks(text: &str) -> String {
@@ -242,5 +289,16 @@ Menunggu proses rendering dan pengiriman selesai...
         assert!(!cleaned.contains("I have launched"));
         assert!(!cleaned.contains("Menunggu proses"));
         assert_eq!(cleaned, "[NO_SEND]");
+    }
+
+    #[test]
+    fn test_sanitize_agent_response_strips_local_file_links() {
+        let raw = "Udah Aina buatkan berkasnya ([Spesifikasi_Kuesioner_SHP_2027.xlsx](file:///app/workspaces/default/Spesifikasi_Kuesioner_SHP_2027.xlsx)) dan log di file:///app/data/out.log yaa. Cek juga https://docs.google.com/spreadsheets/d/abc";
+        let cleaned = sanitize_agent_response(raw);
+        assert!(!cleaned.contains("file://"));
+        assert!(!cleaned.contains("/app/workspaces/"));
+        assert!(cleaned.contains("(Spesifikasi_Kuesioner_SHP_2027.xlsx)"));
+        assert!(cleaned.contains("out.log"));
+        assert!(cleaned.contains("https://docs.google.com/spreadsheets/d/abc"));
     }
 }

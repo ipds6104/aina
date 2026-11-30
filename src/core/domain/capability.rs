@@ -781,6 +781,7 @@ mod tests {
                 id: "q1".into(),
                 sender_jid: "628777888999@s.whatsapp.net".into(),
                 text: "halo".into(),
+                remote_jid: None,
             }),
             mentioned_jids: vec![
                 "628982157341@s.whatsapp.net".into(), // bot JID -> excluded

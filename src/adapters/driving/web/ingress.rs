@@ -400,11 +400,20 @@ pub fn parse_whatsmeow_message(
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
 
+            let q_remote = q
+                .get("remote_jid")
+                .or_else(|| q.get("remoteJid"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+
             if !q_text.is_empty() {
                 Some(QuotedMessage {
                     id: q_id.to_string(),
                     sender_jid: q_sender.to_string(),
                     text: q_text.to_string(),
+                    remote_jid: q_remote,
                 })
             } else {
                 None

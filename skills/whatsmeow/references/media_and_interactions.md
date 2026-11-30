@@ -3,8 +3,9 @@
 ## Table of Contents
 1. [SOP: Delivering Files & Media to WhatsApp](#1-sop-delivering-files--media-to-whatsapp)
 2. [SOP: WhatsApp Emoji Reactions for Conversational Closure](#2-sop-whatsapp-emoji-reactions-for-conversational-closure)
-3. [SOP: Managing Profile Picture & About Bio](#3-sop-managing-profile-picture--about-bio)
-4. [SOP: Ephemeral 24-Hour WhatsApp Status Stories](#4-sop-ephemeral-24-hour-whatsapp-status-stories)
+3. [SOP: Revoking / Deleting Sent WhatsApp Messages](#3-sop-revoking--deleting-sent-whatsapp-messages)
+4. [SOP: Managing Profile Picture & About Bio](#4-sop-managing-profile-picture--about-bio)
+5. [SOP: Ephemeral 24-Hour WhatsApp Status Stories](#5-sop-ephemeral-24-hour-whatsapp-status-stories)
 
 ---
 
@@ -50,7 +51,19 @@ python3 skills/whatsmeow/scripts/wa_tool.py reaction \
 
 ---
 
-## 3. SOP: Managing Profile Picture & About Bio
+## 3. SOP: Revoking / Deleting Sent WhatsApp Messages
+
+To delete ("Delete for Everyone") a message previously sent by Aina in a DM or group:
+```bash
+python3 skills/whatsmeow/scripts/wa_tool.py revoke \
+  --id "<MESSAGE_ID>" \
+  --chat-jid "<CHAT_JID>"
+```
+*Note: Editing an already-sent message (`edit`) is not currently exposed by the Whatsmeow gateway REST API; to correct a sent message, revoke it and resend.*
+
+---
+
+## 4. SOP: Managing Profile Picture & About Bio
 
 ### View Profile Picture
 ```bash
@@ -74,7 +87,7 @@ python3 skills/whatsmeow/scripts/wa_tool.py about-set --status "Aina AI Assistan
 
 ---
 
-## 4. SOP: Ephemeral 24-Hour WhatsApp Status Stories
+## 5. SOP: Ephemeral 24-Hour WhatsApp Status Stories
 
 ### Post Text Status Story
 ```bash

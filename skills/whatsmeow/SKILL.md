@@ -60,6 +60,6 @@ For complex, fragile, or multi-step tasks, read the specialized Level 3 referenc
 | **Batch Broadcast & Cold Contacts**<br>Announcements, anti-ban jitter delays, auto-retry, delivery verification | [`references/broadcast_and_antiban.md`](./references/broadcast_and_antiban.md) | `broadcast`, `verify`, `stats` |
 | **Chat History, Search, & Backups**<br>Recent chat context, query search, sub-5ms local SQLite archive, export backup | [`references/chat_and_summarization.md`](./references/chat_and_summarization.md) | `recent`, `search`, `export-backup` |
 | **Dual-Gateway & Group Metadata**<br>Companion account queries, group participants, member sync, OpSec privacy rules | [`references/dual_gateway_and_groups.md`](./references/dual_gateway_and_groups.md) | `groups`, `group-info`, `sync-members` |
-| **Media, Reactions, & Status**<br>Delivering PDFs/images, emoji reactions, profile avatar/bio, 24h status stories | [`references/media_and_interactions.md`](./references/media_and_interactions.md) | `send-media`, `reaction`, `status-*` |
+| **Media, Reactions, Revoke, & Status**<br>Delivering PDFs/images, emoji reactions, deleting/revoking sent messages, profile avatar/bio, 24h status stories | [`references/media_and_interactions.md`](./references/media_and_interactions.md) | `send-media`, `reaction`, `revoke`, `status-*` |
 
 Refer to [`assets/sample_broadcast.json`](./assets/sample_broadcast.json) for an example recipient dataset schema.
