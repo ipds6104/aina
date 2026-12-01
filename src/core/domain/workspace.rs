@@ -216,11 +216,31 @@ impl WorkspaceEngine {
         // 2. Groom knowledge index to integrate any pulled changes
         let _ = crate::core::domain::knowledge::KnowledgeEngine::groom_knowledge_base(ws);
 
-        // 3. Stage safe whitelisted documentation files only (Anti-Leak)
-        let _ = std::process::Command::new("git")
-            .current_dir(ws)
-            .args(["add", "knowledge/", "GEMINI.md", "README.md", ".gitignore"])
-            .output();
+        // 3. Stage safe whitelisted documentation and skill files only (Anti-Leak)
+        let mut stage_args = vec!["add"];
+        let whitelist = [
+            "knowledge/",
+            "docs/",
+            "kegiatan/",
+            "activities/",
+            "projects/",
+            "skills/",
+            ".agents/skills/",
+            "GEMINI.md",
+            "README.md",
+            ".gitignore",
+        ];
+        for path in whitelist {
+            if ws.join(path.trim_end_matches('/')).exists() {
+                stage_args.push(path);
+            }
+        }
+        if stage_args.len() > 1 {
+            let _ = std::process::Command::new("git")
+                .current_dir(ws)
+                .args(&stage_args)
+                .output();
+        }
 
         // 4. Check if there are staged changes
         let status_output = std::process::Command::new("git")

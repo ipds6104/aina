@@ -1,12 +1,14 @@
 pub mod groomer;
 pub mod linter;
 pub mod parser;
+pub mod plug;
 pub mod scanner;
 pub mod searcher;
 
 pub use groomer::CatalogGroomer;
 pub use linter::KnowledgeLinter;
 pub use parser::FrontmatterParser;
+pub use plug::{KbMountState, KbPlugEngine, KbPlugStatus, KbSkillEntry};
 pub use scanner::DocumentScanner;
 pub use searcher::{DocumentSearcher, KnowledgeSearchReport};
 pub use super::workspace::{GhDeviceSession, GhPollStatus, SyncResult, WorkspaceEngine, WorkspaceInfo};

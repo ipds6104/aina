@@ -28,14 +28,41 @@ impl DocumentSearcher {
         let ws = workspace_dir.as_ref();
         let query_lower = query.trim().to_lowercase();
 
-        let kb_dir = ws.join("knowledge");
-        let target_dir = if kb_dir.is_dir() { kb_dir } else { ws.to_path_buf() };
-
         let mut results = Vec::new();
         let mut files_scanned = 0;
 
-        if !query_lower.is_empty() && target_dir.is_dir() {
-            Self::scan_dir(&target_dir, ws, &query_lower, &mut results, &mut files_scanned);
+        if !query_lower.is_empty() && ws.is_dir() {
+            let mut visited = std::collections::HashSet::new();
+            let kb_dir = ws.join("knowledge");
+            if kb_dir.is_dir() {
+                Self::scan_dir(&kb_dir, ws, &query_lower, &mut results, &mut files_scanned, &mut visited);
+            }
+            // Also scan standard plugged-repo documentation folders & root Markdown files
+            // without descending into temp/runtime/code directories.
+            for extra in ["docs", "kegiatan", "activities", "projects"] {
+                let d = ws.join(extra);
+                if d.is_dir() {
+                    Self::scan_dir(&d, ws, &query_lower, &mut results, &mut files_scanned, &mut visited);
+                }
+            }
+            if let Ok(entries) = std::fs::read_dir(ws) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_file()
+                        && path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .map(|e| e.eq_ignore_ascii_case("md"))
+                            .unwrap_or(false)
+                    {
+                        let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                        if visited.insert(canon) {
+                            files_scanned += 1;
+                            Self::scan_file(&path, ws, &query_lower, &mut results);
+                        }
+                    }
+                }
+            }
         }
 
         let duration_ms = start.elapsed().as_millis();
@@ -56,20 +83,26 @@ impl DocumentSearcher {
         query: &str,
         results: &mut Vec<KnowledgeSearchResult>,
         files_scanned: &mut usize,
+        visited: &mut std::collections::HashSet<std::path::PathBuf>,
     ) {
         if let Ok(entries) = std::fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.is_dir() {
                     let dir_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                    if !dir_name.starts_with('.') && dir_name != "target" && dir_name != "node_modules" {
-                        Self::scan_dir(&path, root_ws, query, results, files_scanned);
+                    if !dir_name.starts_with('.')
+                        && !matches!(dir_name, "target" | "node_modules" | "repos" | "scratch" | "outputs" | "output")
+                    {
+                        Self::scan_dir(&path, root_ws, query, results, files_scanned, visited);
                     }
                 } else if path.is_file() {
                     let is_md = path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("md")).unwrap_or(false);
                     if is_md {
-                        *files_scanned += 1;
-                        Self::scan_file(&path, root_ws, query, results);
+                        let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                        if visited.insert(canon) {
+                            *files_scanned += 1;
+                            Self::scan_file(&path, root_ws, query, results);
+                        }
                     }
                 }
             }

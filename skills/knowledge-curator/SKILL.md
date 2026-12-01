@@ -25,6 +25,24 @@ Activate this skill whenever:
 
 ## 2. Standard Operating Procedures (SOP)
 
+### SOP 0: Pluggable Knowledge Base Repository & Pemisahan Scratch Workspace
+Bila pengguna sudah menempelkan (*plug*) repositori Knowledge Base Git eksternal (via env `KNOWLEDGE_BASE_REPO` / `AINA_KB_DIR`, atau `aina kb plug`):
+1. **Periksa Lokasi Knowledge Base Aktif (`aina kb status`)**:
+   ```bash
+   aina kb status
+   ```
+   - Mode **Plugged Repo** memisahkan **Scratch Workspace** (misal `workspaces/default/` untuk berkas sementara/lampiran user) dari **Knowledge Base Vault** (repo Git eksternal yang juga dapat berisi folder `knowledge/`, `GEMINI.md`, serta domain skill di `.agents/skills/` atau `skills/`).
+   - **ATURAN WAJIB**: Seluruh penyimpanan fakta, rangkuman surat/dokumen, kegiatan, dan pembaruan katalog wajib ditulis ke **Lokasi KB Aktif** yang dilaporkan oleh `aina kb status`, BUKAN membuat duplikat di scratch workspace.
+2. **Menempelkan / Menyinkronkan Repo KB Eksternal**:
+   ```bash
+   # Pasang repo Git remote atau folder repo lokal yang sudah ada:
+   aina kb plug https://github.com/my-org/knowledge-base.git
+   # atau: aina kb plug workspaces/team-kb
+
+   # Tarik pembaruan, compile ulang index.md, commit & push aman (whitelisted docs/skills):
+   aina kb sync -m "docs(kb): simpan ringkasan dokumen terbaru"
+   ```
+
 ### SOP 1: Merapikan Indeks Katalog & Pencarian Instan (Knowledge Grooming & Instant Search)
 1. **Merapikan Indeks Katalog (`aina kb groom`)**:
    Jalankan perintah grooming untuk memperbarui `knowledge/index.md` secara deterministik (<50ms):

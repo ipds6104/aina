@@ -85,6 +85,63 @@ async fn main() -> anyhow::Result<()> {
 
     let persona_path = std::path::PathBuf::from(&config.agent.persona_file);
     let org_path = std::path::PathBuf::from(&config.agent.organization_file);
+    let db_data_dir = std::path::Path::new(&config.database.path)
+        .parent()
+        .map(std::path::Path::to_path_buf);
+
+    let effective_kb_dir = if let Some(ref repo_url) = config.agent.knowledge_base_repo {
+        match core::domain::knowledge::KbPlugEngine::plug_kb(
+            std::path::Path::new(&config.agent.workspace_dir),
+            db_data_dir.as_deref(),
+            repo_url,
+            config
+                .agent
+                .knowledge_base_dir
+                .as_deref()
+                .map(std::path::Path::new),
+        ) {
+            Ok(status) => {
+                info!(
+                    "Plugged KB repository ready at {} (skills connected: {})",
+                    status.effective_kb_dir,
+                    status.connected_skills.len()
+                );
+                Some(status.effective_kb_dir)
+            }
+            Err(e) => {
+                tracing::warn!("Failed to auto-plug KNOWLEDGE_BASE_REPO '{}': {}", repo_url, e);
+                config.agent.knowledge_base_dir.clone()
+            }
+        }
+    } else if let Some(ref kb_dir) = config.agent.knowledge_base_dir {
+        let _ = core::domain::knowledge::KbPlugEngine::sync_plugged_kb_skills(
+            std::path::Path::new(&config.agent.workspace_dir),
+            std::path::Path::new(kb_dir),
+        );
+        Some(kb_dir.clone())
+    } else {
+        let resolved = core::domain::knowledge::KbPlugEngine::resolve_effective_kb_dir(
+            std::path::Path::new(&config.agent.workspace_dir),
+            db_data_dir.as_deref(),
+        );
+        if core::domain::knowledge::KbPlugEngine::is_external_kb_plugged(
+            std::path::Path::new(&config.agent.workspace_dir),
+            &resolved,
+        ) {
+            let linked = core::domain::knowledge::KbPlugEngine::sync_plugged_kb_skills(
+                std::path::Path::new(&config.agent.workspace_dir),
+                &resolved,
+            );
+            info!(
+                "Mounted external Knowledge Base at {} ({} KB skill(s) linked)",
+                resolved.display(),
+                linked.len()
+            );
+            Some(resolved.to_string_lossy().to_string())
+        } else {
+            None
+        }
+    };
 
     let persona_engine = Arc::new(
         PersonaEngine::with_file_paths(
@@ -100,7 +157,8 @@ async fn main() -> anyhow::Result<()> {
             config.whatsmeow.bot_jid.clone(),
             Some(config.agent.workspace_dir.clone()),
         )
-        .with_bot_lid(config.whatsmeow.bot_lid.clone()),
+        .with_bot_lid(config.whatsmeow.bot_lid.clone())
+        .with_kb_config(effective_kb_dir, db_data_dir),
     );
 
     // 3. Instantiate Use Cases (Core Application Logic)

@@ -33,19 +33,35 @@ PENGGUNAAN:
                                 --workspace, -w <dir>   Path workspace (default: workspaces/default)
                                 --json                  Output format JSON terstruktur
 
+    kb status                 Lihat KB aktif (standalone vs plugged repo), skill KB & peringatan duplikat
+                              Options:
+                                --json                  Output format JSON terstruktur
+
+    kb plug <url|path>        Pasang repo Git Knowledge Base eksternal & hubungkan skill bawaannya
+                              Options:
+                                --dest, -d <dir>        Direktori tujuan clone (untuk input URL Git)
+                                --json                  Output format JSON terstruktur
+
+    kb unplug                 Lepas pemasangan repo Knowledge Base eksternal
+
+    kb sync                   Pull, groom, commit & push Knowledge Base aktif ke remote Git
+                              Options:
+                                --message, -m <text>    Pesan commit kustom
+                                --workspace, -w <dir>   Target direktori eksplisit
+
     kb lint                   Pemeriksaan kepatuhan kriteria kerapian Knowledge Base
                               Options:
-                                --workspace, -w <dir>   Path workspace (default: workspaces/default)
+                                --workspace, -w <dir>   Path workspace (default: plugged KB / default)
                                 --auto-heal             Perbaiki struktur & kompilasi ulang otomatis
                                 --json                  Output format JSON terstruktur
 
     kb groom                  Kompilasi ulang katalog `knowledge/index.md` deterministik
                               Options:
-                                --workspace, -w <dir>   Path workspace (default: workspaces/default)
+                                --workspace, -w <dir>   Path workspace (default: plugged KB / default)
 
     kb schedule               Tampilkan ringkasan tenggat waktu (deadlines)
                               Options:
-                                --workspace, -w <dir>   Path workspace (default: workspaces/default)
+                                --workspace, -w <dir>   Path workspace (default: plugged KB / default)
 
     audit [actions|summary|diag|transcripts] Audit jejak tindakan WhatsApp & Antigravity CLI
                               Subcommands:

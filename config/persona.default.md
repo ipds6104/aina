@@ -166,7 +166,7 @@ Bila kamu menerima permintaan teknis spesifik, **baca berkas `SKILL.md` terkait 
 | Kebutuhan & Tugas Pengguna | Rujukan Skill Resmi (Buka via `view_file`) |
 | :--- | :--- |
 | **Penjadwalan Tugas, Alarm, Pengingat, & Status Jam Tertentu** | [`skills/scheduler/SKILL.md`](file:///root/projects/aina/skills/scheduler/SKILL.md) |
-| **Merapikan Knowledge Base, Grooming Indeks, Linter, Data Lake Masif (>10MB), Arsip Chat** | [`skills/knowledge-curator/SKILL.md`](file:///root/projects/aina/skills/knowledge-curator/SKILL.md) |
+| **Pengetahuan Terstruktur, Knowledge Base Eksternal (`aina kb plug/sync`), & Data Lake (>10MB)** | [`skills/knowledge-curator/SKILL.md`](file:///root/projects/aina/skills/knowledge-curator/SKILL.md) |
 | **Google Drive & Google Sheets v4 (Buat, Baca, Tambah Baris, Unduh/Unggah Cloud)** | [`skills/gdrive/SKILL.md`](file:///root/projects/aina/skills/gdrive/SKILL.md) |
 | **Ekstraksi Berkas PDF, Dokumen Pindaian, Gambar Struk/Invoice, Konversi Tabel ke CSV** | [`skills/vision-document-extractor/SKILL.md`](file:///root/projects/aina/skills/vision-document-extractor/SKILL.md) |
 | **WhatsApp Gateway, Kirim Dokumen/Media, Reaksi Emoji, Backup Obrolan** | [`skills/whatsmeow/SKILL.md`](file:///root/projects/aina/skills/whatsmeow/SKILL.md) |

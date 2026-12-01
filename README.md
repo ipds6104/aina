@@ -196,13 +196,21 @@ Sebelum menjalankan Aina, tentukan bagaimana basis pengetahuan Anda akan disimpa
 #### Skenario A: Memulai dari Nol (Fresh Workspace)
 Aina secara otomatis menyiapkan starter template default (`GEMINI.md`, `facts.md`, `procedures.md`) di dalam folder workspace yang ditunjuk. Anda tidak perlu setup manual.
 
-#### Skenario B: Menghubungkan Repositori GitHub Knowledge Base yang Sudah Ada
-Jika tim/organisasi Anda sudah memiliki repositori GitHub berisi dokumentasi/SOP (contoh: `https://github.com/organisasi-anda/knowledge-base.git`):
+#### Skenario B: Menghubungkan (Plug) Repositori GitHub Knowledge Base Terpisah (Rekomendasi Anti-Clutter)
+Jika tim/organisasi Anda sudah memiliki repositori GitHub berisi dokumentasi/SOP maupun skill domain di dalamnya (contoh: `https://github.com/organisasi-anda/knowledge-base.git`), Anda dapat menempelkannya (*plug*) tanpa mencampurinya dengan file kerja sementara di scratch workspace (`workspaces/default`):
 ```bash
-# Clone repositori knowledge base ke folder penyimpanan server
-aina clone https://github.com/organisasi-anda/knowledge-base.git /var/lib/aina/workspaces/kantor
-# Aina otomatis memvalidasi struktur dokumen dan mengompilasi katalog `knowledge/index.md`!
+# 1. Clone & pasang langsung sebagai Knowledge Base aktif (otomatis menghubungkan skill di repo tsb):
+aina kb plug https://github.com/organisasi-anda/knowledge-base.git
+#    atau bila repo sudah ada di disk container (misal workspaces/team-kb):
+aina kb plug workspaces/team-kb
+
+# 2. Verifikasi status lokasi KB aktif & skill repo yang terhubung:
+aina kb status
+
+# 3. Sinkronkan pembaruan (pull, groom index.md, commit & push ke remote repo KB):
+aina kb sync -m "docs(kb): perbarui ringkasan dokumen"
 ```
+Anda juga dapat memasangnya secara deklaratif lewat environment variable container: `KNOWLEDGE_BASE_REPO=<git-url>` atau `AINA_KB_DIR=<path-lokal>`.
 
 #### Skenario C: Workspace Lokal Di-publish ke GitHub Baru via GitHub CLI (`gh`)
 Jika Anda sudah memiliki workspace lokal dan ingin langsung membuat repositori GitHub pribadi/organisasi dengan 1 perintah:
@@ -906,7 +914,9 @@ Aina didesain dengan prinsip **Privacy-First & Zero Leakage** untuk lingkungan k
 | `WHATSMEOW_PRESENCE_ENDPOINT` | `/send/presence` | Endpoint penanda *typing presence* Whatsmeow |
 | `AGENT_BINARY_PATH` | `agy` | Lokasi biner Antigravity CLI (otomatis mendeteksi PATH) |
 | `AGENT_MODEL` | `cli-default` | Mode model AI (`cli-default` memakai default server `agy` tanpa `--model`; bisa diisi ID model spesifik atau `auto`) |
-| `AGENT_WORKSPACE` | `./workspaces/default` | Direktori kerja aktif bawaan agen (`/app/workspaces/default` di container) |
+| `AGENT_WORKSPACE` | `./workspaces/default` | Direktori kerja/scratch aktif bawaan agen (`/app/workspaces/default` di container) |
+| `AINA_KB_DIR` / `KNOWLEDGE_BASE_DIR` | *(Opsional)* | Path direktori repositori Knowledge Base eksternal yang ditempelkan (*plugged KB*) |
+| `KNOWLEDGE_BASE_REPO` / `AINA_KB_REPO` | *(Opsional)* | URL Git repositori Knowledge Base eksternal untuk auto-clone & sync saat startup |
 | `AGENT_TIMEOUT_SECONDS` | `300` | Batas waktu timeout eksekusi agent dalam detik |
 | `DATABASE_PATH` | `data/aina.db` | Path berkas SQLite database (`/app/data/aina.db` di container) |
 | `ADMIN_KEY` / `AINA_ADMIN_KEY` | *(Auto-generated)* | Kunci rahasia untuk membuka kunci Web Simulator & Wizard |

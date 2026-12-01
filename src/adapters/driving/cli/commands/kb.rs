@@ -1,18 +1,148 @@
-use crate::adapters::driving::cli::workspace_resolver::resolve_workspace;
+use crate::adapters::driving::cli::workspace_resolver::{resolve_kb_workspace, resolve_workspace};
+use crate::core::domain::knowledge::KbPlugEngine;
 use crate::core::domain::KnowledgeEngine;
+use std::path::Path;
 
 pub fn handle_kb(args: &[String]) -> anyhow::Result<()> {
     if args.is_empty() {
-        eprintln!("Operasi kb belum ditentukan. Gunakan: lint, groom, schedule, search");
+        eprintln!("Operasi kb belum ditentukan. Gunakan: status, plug, unplug, sync, lint, groom, schedule, search");
         std::process::exit(1);
     }
 
     let sub = args[0].as_str();
-    let ws = resolve_workspace(args);
+    let runtime_ws = resolve_workspace(args);
+    let ws = resolve_kb_workspace(args);
     let is_json = args.iter().any(|a| a == "--json");
     let auto_heal = args.iter().any(|a| a == "--auto-heal");
 
     match sub {
+        "status" => {
+            let status = KbPlugEngine::get_status(&runtime_ws, None);
+            if is_json {
+                println!("{}", serde_json::to_string_pretty(&status)?);
+            } else {
+                println!("Status Knowledge Base Aktif:\n");
+                println!(
+                    "• Mode Plugging      : {}",
+                    if status.is_plugged {
+                        "Terpasang Eksternal (Plugged Repo)"
+                    } else {
+                        "Standalone (Berbagi Folder Workspace)"
+                    }
+                );
+                println!("• Runtime Workspace  : {}", status.workspace_dir);
+                println!("• Lokasi KB Aktif    : {}", status.effective_kb_dir);
+                if let Some(ref remote) = status.git_remote {
+                    println!("• Git Remote URL     : {}", remote);
+                }
+                println!(
+                    "• Struktur Katalog   : {}",
+                    if status.has_index_md {
+                        "index.md tersedia"
+                    } else if status.has_knowledge_dir {
+                        "knowledge/ ada (jalankan `aina kb groom`)"
+                    } else {
+                        "Repo eksternal (README/docs)"
+                    }
+                );
+                println!(
+                    "• Panduan Domain     : {}",
+                    if status.has_guidelines_md {
+                        "Tersedia (GEMINI.md / guidelines.md)"
+                    } else {
+                        "-"
+                    }
+                );
+                if status.connected_skills.is_empty() {
+                    println!("• Skills KB Terhubung: Tidak ada");
+                } else {
+                    println!("• Skills KB Terhubung: {}", status.connected_skills.join(", "));
+                }
+                if status.duplicate_workspace_kb {
+                    println!(
+                        "\nPERHATIAN: Folder `{}/knowledge` lokal masih ada dari sebelum plug. Simpan catatan baru ke `{}` agar tidak terpecah.",
+                        status.workspace_dir, status.effective_kb_dir
+                    );
+                }
+            }
+            Ok(())
+        }
+        "plug" => {
+            if args.len() < 2 || args[1].starts_with("--") {
+                eprintln!("Error: Path direktori atau URL Git repository KB wajib disertakan.");
+                eprintln!("Contoh: aina kb plug https://github.com/my-org/knowledge-base.git");
+                eprintln!("   atau aina kb plug workspaces/team-kb");
+                std::process::exit(1);
+            }
+            let target = &args[1];
+            let mut dest_override: Option<&Path> = None;
+            let mut idx = 2;
+            while idx < args.len() {
+                if (args[idx] == "--dest" || args[idx] == "-d") && idx + 1 < args.len() {
+                    dest_override = Some(Path::new(&args[idx + 1]));
+                    idx += 2;
+                    continue;
+                }
+                idx += 1;
+            }
+            let status = KbPlugEngine::plug_kb(&runtime_ws, None, target, dest_override)?;
+            if is_json {
+                println!("{}", serde_json::to_string_pretty(&status)?);
+            } else {
+                println!("Knowledge Base eksternal berhasil dipasang!\n");
+                println!("• Lokasi KB Aktif    : {}", status.effective_kb_dir);
+                if let Some(ref remote) = status.git_remote {
+                    println!("• Git Remote         : {}", remote);
+                }
+                println!(
+                    "• Skills Terhubung   : {}",
+                    if status.connected_skills.is_empty() {
+                        "-".to_string()
+                    } else {
+                        status.connected_skills.join(", ")
+                    }
+                );
+                if status.duplicate_workspace_kb {
+                    println!(
+                        "\nCATATAN: Folder `{}/knowledge` tetap dipertahankan secara aman. Mulai sekarang `aina kb` & agent memprioritaskan `{}`.",
+                        status.workspace_dir, status.effective_kb_dir
+                    );
+                }
+            }
+            Ok(())
+        }
+        "unplug" => {
+            let unlinked = KbPlugEngine::unplug_kb(&runtime_ws, None)?;
+            if is_json {
+                println!("{}", serde_json::json!({ "unplugged": true, "unlinked_skills": unlinked }));
+            } else {
+                println!("Knowledge Base eksternal dilepas ({} symlink skill dibersihkan).", unlinked);
+                println!("Aina kembali memakai workspace aktif: {:?}", runtime_ws);
+            }
+            Ok(())
+        }
+        "sync" => {
+            let mut msg = None;
+            let mut idx = 1;
+            while idx < args.len() {
+                if (args[idx] == "--message" || args[idx] == "-m") && idx + 1 < args.len() {
+                    msg = Some(args[idx + 1].as_str());
+                    idx += 2;
+                    continue;
+                }
+                idx += 1;
+            }
+            let result = KnowledgeEngine::sync_workspace(&ws, msg)?;
+            if is_json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                println!("Sinkronisasi Knowledge Base ({:?}) selesai:", ws);
+                println!("• Pull  : {} ({})", result.pulled, result.pull_summary);
+                println!("• Commit: {}", if result.committed { result.commit_message.as_deref().unwrap_or("-") } else { "Tidak ada perubahan" });
+                println!("• Push  : {} ({})", result.pushed, result.push_summary);
+            }
+            Ok(())
+        }
         "lint" => {
             let report = KnowledgeEngine::lint(&ws, auto_heal);
             if is_json {

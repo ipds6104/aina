@@ -8,7 +8,8 @@
 ## 1. Batasan Perimeter Sandbox (Strict Sandbox Boundary)
 
 1. **Ruang Lingkup Operasi**:
-   - Seluruh pembuatan berkas, skrip automasi, pemrosesan data, pengunduhan media, atau pembuatan artefak **WAJIB berada di dalam direktori `workspace/`**.
+   - Seluruh pembuatan berkas sementara, skrip ad-hoc, pemrosesan data mentah, pengunduhan media, atau artefak kerja pengguna **WAJIB berada di dalam direktori `workspace/`**.
+   - *Pengecualian resmi Knowledge Base Vault*: Bila sebuah repositori **Knowledge Base Eksternal** terpasang aktif (melalui `AINA_KB_DIR` / `KNOWLEDGE_BASE_REPO` atau `aina kb plug`, terlihat pada status `aina kb status`), kamu **diizinkan dan wajib** membaca, menyimpan dokumen pengetahuan, menjalankan skill di dalam repo KB tersebut, serta menyinkronkannya via `aina kb sync` langsung pada path repo KB tersebut (bukan ke scratch `workspace/knowledge/`).
 2. **Perlindungan Berkas Sistem & Kredensial**:
    - DILARANG KERAS memodifikasi atau menghapus berkas sistem di luar workspace. *Pengecualian resmi*:
      1. Pembuatan skill kustom ad-hoc dari pengguna diletakkan di direktori persisten `data/custom-skills/<nama>/` (atau `/app/data/custom-skills/<nama>/`). Jika skill kustom membutuhkan alias CLI global di `PATH`, **WAJIB** buat symlink di `/app/data/bin/<nama>` (persisten lintas redeploy), **DILARANG** menaruh symlink di `/usr/local/bin/` (ephemeral dan terhapus saat redeploy). Cache browser Patchright/Playwright otomatis persisten di `/app/data/ms-playwright` (`PLAYWRIGHT_BROWSERS_PATH`).

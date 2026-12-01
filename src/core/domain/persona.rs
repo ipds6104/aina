@@ -1,6 +1,6 @@
 use super::message::{ChatType, IncomingMessage};
 use crate::core::ports::UserProfile;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 use std::time::SystemTime;
 
@@ -106,6 +106,8 @@ pub struct PersonaEngine {
     pub bot_jid: String,
     pub bot_lid: Option<String>,
     pub workspace_dir: Option<String>,
+    pub kb_dir: Option<String>,
+    pub data_dir: Option<PathBuf>,
 }
 
 impl PersonaEngine {
@@ -180,7 +182,30 @@ impl PersonaEngine {
             bot_jid,
             bot_lid: None,
             workspace_dir,
+            kb_dir: None,
+            data_dir: None,
         }
+    }
+
+    pub fn with_kb_config(mut self, kb_dir: Option<String>, data_dir: Option<PathBuf>) -> Self {
+        self.kb_dir = kb_dir.and_then(|s| {
+            let trimmed = s.trim().to_string();
+            if trimmed.is_empty() { None } else { Some(trimmed) }
+        });
+        self.data_dir = data_dir;
+        self
+    }
+
+    /// Resolves the authoritative Knowledge Base directory for this PersonaEngine.
+    pub fn effective_kb_dir(&self) -> PathBuf {
+        if let Some(ref explicit) = self.kb_dir {
+            let p = PathBuf::from(explicit);
+            if p.is_dir() {
+                return std::fs::canonicalize(&p).unwrap_or(p);
+            }
+        }
+        let ws = Path::new(self.workspace_dir.as_deref().unwrap_or("./workspaces/default"));
+        super::knowledge::KbPlugEngine::resolve_effective_kb_dir(ws, self.data_dir.as_deref())
     }
 
     pub fn with_bot_lid(mut self, bot_lid: Option<String>) -> Self {
@@ -352,20 +377,26 @@ impl PersonaEngine {
         first_non_empty
     }
 
-    /// Reads the concise knowledge base catalog index (index.md) if available.
+    /// Reads the concise knowledge base catalog index (index.md) or fallback README from the active KB dir.
     pub fn load_knowledge_index(&self) -> Option<String> {
-        let ws_dir = self.workspace_dir.as_deref().unwrap_or("./workspaces/default");
-        let index_path = std::path::Path::new(ws_dir).join("knowledge").join("index.md");
-        if index_path.exists() {
-            if let Ok(content) = std::fs::read_to_string(&index_path) {
-                let trimmed = content.trim();
-                if !trimmed.is_empty() {
-                    // Limit up to 2500 chars to maintain progressive disclosure & zero token bloat
-                    return Some(if trimmed.len() > 2500 {
-                        format!("{}...\n(Ringkasan dipotong untuk efisiensi konteks)", &trimmed[..2500])
-                    } else {
-                        trimmed.to_string()
-                    });
+        let kb_dir = self.effective_kb_dir();
+        let candidates = [
+            kb_dir.join("knowledge").join("index.md"),
+            kb_dir.join("README.md"),
+        ];
+        for index_path in candidates {
+            if index_path.is_file() {
+                if let Ok(content) = std::fs::read_to_string(&index_path) {
+                    let trimmed = content.trim();
+                    if !trimmed.is_empty() {
+                        // Limit up to 2500 chars (UTF-8 char-safe) for zero token bloat
+                        let preview: String = trimmed.chars().take(2500).collect();
+                        return Some(if trimmed.chars().count() > 2500 {
+                            format!("{}...\n(Ringkasan dipotong untuk efisiensi konteks)", preview)
+                        } else {
+                            preview
+                        });
+                    }
                 }
             }
         }
@@ -375,78 +406,104 @@ impl PersonaEngine {
     /// Membaca ringkasan singkat seluruh custom skill yang terpasang di persistent volume (data/custom-skills).
     pub fn load_custom_skills_summary(&self) -> Option<String> {
         let ws_dir = self.workspace_dir.as_deref().unwrap_or("./workspaces/default");
-        let candidates = [
+        let mut candidates = vec![
             std::path::Path::new(ws_dir).join("data").join("custom-skills"),
             std::path::PathBuf::from("data/custom-skills"),
             std::path::PathBuf::from("/app/data/custom-skills"),
-            std::path::Path::new(ws_dir).join("../../data/custom-skills"),
         ];
-
-        let mut custom_dir = None;
-        for c in &candidates {
-            if c.is_dir() {
-                custom_dir = Some(c);
-                break;
-            }
+        if let Some(ref d) = self.data_dir {
+            candidates.push(d.join("custom-skills"));
+        }
+        if let Some(rel) = std::path::Path::new(ws_dir).join("../../data/custom-skills").canonicalize().ok() {
+            candidates.push(rel);
         }
 
-        let dir = custom_dir?;
-        let entries = std::fs::read_dir(dir).ok()?;
-        let mut skills = Vec::new();
-
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                let skill_md = path.join("SKILL.md");
-                if skill_md.is_file() {
-                    let skill_name = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("unknown")
-                        .to_string();
-
-                    // Baca deskripsi dari YAML frontmatter (mendukung single-line dan multi-line >- atau |)
-                    let desc = if let Ok(content) = std::fs::read_to_string(&skill_md) {
-                        let mut lines = content.lines();
-                        let mut found_desc = String::new();
-                        while let Some(line) = lines.next() {
-                            let trimmed = line.trim();
-                            if trimmed.starts_with("description:") {
-                                let after_prefix = trimmed.trim_start_matches("description:").trim();
-                                let after_block = after_prefix
-                                    .trim_start_matches(">-")
-                                    .trim_start_matches('>')
-                                    .trim_start_matches('|')
-                                    .trim();
-                                if !after_block.is_empty() {
-                                    found_desc = after_block.to_string();
-                                    break;
-                                } else if let Some(next_line) = lines.next() {
-                                    found_desc = next_line.trim().to_string();
-                                    break;
-                                }
-                            }
-                        }
-                        if found_desc.is_empty() {
-                            "Custom skill terpasang".to_string()
-                        } else {
-                            found_desc
-                        }
-                    } else {
-                        "Custom skill terpasang".to_string()
-                    };
-
-                    skills.push(format!("• `{}`: {}", skill_name, desc));
-                }
-            }
-        }
-
-        if skills.is_empty() {
+        let dir = candidates.into_iter().find(|c| c.is_dir())?;
+        let entries = super::knowledge::KbPlugEngine::scan_skills_directory(&dir);
+        if entries.is_empty() {
             None
         } else {
-            skills.sort();
-            Some(skills.join("\n"))
+            let lines: Vec<String> = entries
+                .into_iter()
+                .map(|s| format!("• `{}`: {}", s.name, s.description))
+                .collect();
+            Some(lines.join("\n"))
         }
+    }
+
+    /// Builds prompt context for plugged Knowledge Base location, bundled KB skills, and domain guidelines.
+    fn build_plugged_kb_context(&self) -> (String, Option<PathBuf>) {
+        let ws_dir_raw = self.workspace_dir.as_deref().unwrap_or("./workspaces/default");
+        let ws_path = Path::new(ws_dir_raw);
+        let kb_dir = self.effective_kb_dir();
+        let is_plugged = super::knowledge::KbPlugEngine::is_external_kb_plugged(ws_path, &kb_dir);
+
+        let mut sections = Vec::new();
+        let kb_display = kb_dir.display().to_string();
+
+        if is_plugged {
+            let kb_sub = if kb_dir.join("knowledge").is_dir() {
+                format!("{}/knowledge", kb_display)
+            } else {
+                kb_display.clone()
+            };
+            let ws_kb = ws_path.join("knowledge");
+            let dup_warn = if ws_kb
+                .symlink_metadata()
+                .map(|m| !m.file_type().is_symlink() && m.is_dir())
+                .unwrap_or(false)
+            {
+                format!(
+                    "\n  * PERHATIAN ANTI-DUPLIKASI: Folder lokal `{}` masih ada dari riwayat lama. JANGAN menulis catatan baru ke folder lokal tersebut! Simpan seluruh catatan baru ke Knowledge Base terpasang (`{}`).",
+                    ws_kb.display(),
+                    kb_sub
+                )
+            } else {
+                String::new()
+            };
+
+            sections.push(format!(
+                "[Arsitektur Workspace & Knowledge Base Terpasang (Single Source of Truth)]:\n\
+                 - Workspace Kerja / Scratch Sementara: `{}` (untuk file olahan mentah, unduhan, atau lampiran sementara)\n\
+                 - Lokasi Knowledge Base Aktif (TERPASANG EKSTERNAL): `{}` (root repo: `{}`)\n\
+                 - ATURAN PENYIMPANAN & MAINTENANCE KB: Setiap permintaan menyimpan fakta, rangkuman surat/dokumen, kegiatan, atau merapikan knowledge base WAJIB disimpan ke `{}` dan disinkronkan via `aina kb sync` / `aina kb groom` (otomatis mengarah ke repo KB aktif), BUKAN ke scratch workspace default.{}",
+                ws_dir_raw, kb_sub, kb_display, kb_sub, dup_warn
+            ));
+        } else {
+            sections.push(format!(
+                "[Lokasi Knowledge Base Aktif]: `{}/knowledge` (berbagi folder dengan workspace aktif `{}`; jalankan `aina kb plug <git-url|path>` untuk menempelkan repo Knowledge Base eksternal terpisah).",
+                kb_display, ws_dir_raw
+            ));
+        }
+
+        let kb_skills = super::knowledge::KbPlugEngine::scan_kb_skills(&kb_dir);
+        if !kb_skills.is_empty() {
+            let list: Vec<String> = kb_skills
+                .into_iter()
+                .map(|s| format!("• `{}`: {} (baca `{}`)", s.name, s.description, s.skill_md_path))
+                .collect();
+            sections.push(format!(
+                "[Skills dari Knowledge Base Terpasang]:\n{}\n\
+                 - Catatan Pemanggilan: Skills di atas berasal langsung dari repository Knowledge Base aktif dan siap dipakai; baca berkas `SKILL.md` terkait sebelum mengeksekusi tugas domain tersebut.",
+                list.join("\n")
+            ));
+        }
+
+        if let Some((guide_path, toc)) = super::knowledge::KbPlugEngine::load_kb_guidelines_summary(&kb_dir) {
+            sections.push(format!(
+                "[Panduan Repository Knowledge Base Terpasang (`{}`)]:\n{}\n\
+                 - Bila mengerjakan SOP atau tugas khusus domain KB ini, baca panduan lengkapnya di `{}` via `view_file`.",
+                guide_path, toc, guide_path
+            ));
+        }
+
+        let block = if sections.is_empty() {
+            String::new()
+        } else {
+            format!("\n---\n{}\n", sections.join("\n\n"))
+        };
+
+        (block, if is_plugged { Some(kb_dir) } else { None })
     }
 
 
@@ -650,6 +707,8 @@ impl PersonaEngine {
         let current_time_str = self.current_local_time_string();
         let tz_offset_sign = if self.timezone_offset_hours >= 0 { "+" } else { "" };
 
+        let (plugged_kb_context, _) = self.build_plugged_kb_context();
+
         let knowledge_context = match self.load_knowledge_index() {
             Some(idx) => format!(
                 "\n---\n[Katalog Knowledge Base Aktif]:\n{}\n- Catatan Pengambilan (Retrieval): Gunakan katalog di atas untuk langsung mengetahui dokumen umum dan kegiatan aktif. Jika pengguna menanyakan detail lebih lanjut, baca berkas rujukan spesifik yang tertaut di katalog.\n",
@@ -744,6 +803,7 @@ impl PersonaEngine {
             [Pesan dari Pengirim]:\n\
             {text}\
             {media_context}\n\
+            {plugged_kb_context}\
             {knowledge_context}\
             {custom_skills_context}\n\
             ---\n\
@@ -888,6 +948,7 @@ impl PersonaEngine {
             authority_guidance = authority_guidance,
             quoted_context = quoted_context,
             text = annotated_text,
+            plugged_kb_context = plugged_kb_context,
             knowledge_context = knowledge_context,
             custom_skills_context = custom_skills_context,
             platform_format_guidelines = platform_format_guidelines,
@@ -940,6 +1001,21 @@ impl PersonaEngine {
         let bot_identity_summary = self.format_bot_identity_line(msg);
         let quoted_context = self.format_quoted_context(msg);
         let annotated_text = self.annotate_bot_mentions(msg.text.trim(), msg);
+        let ws_path = Path::new(self.workspace_dir.as_deref().unwrap_or("./workspaces/default"));
+        let kb_dir = self.effective_kb_dir();
+        let kb_reminder = if super::knowledge::KbPlugEngine::is_external_kb_plugged(ws_path, &kb_dir) {
+            let kb_sub = if kb_dir.join("knowledge").is_dir() {
+                format!("{}/knowledge", kb_dir.display())
+            } else {
+                kb_dir.display().to_string()
+            };
+            format!(
+                "\n- Lokasi Knowledge Base Terpasang Aktif: `{}` (simpan/cari/maintenance KB di sini dan sinkronkan via `aina kb sync`, jangan ke scratch workspace).",
+                kb_sub
+            )
+        } else {
+            String::new()
+        };
 
         let media_context = if msg.has_media {
             if let Some(ref path) = msg.media_path {
@@ -968,7 +1044,7 @@ impl PersonaEngine {
              - Tetap konsisten dengan persona Aina yang ramah, santai, cekatan, dan hangat sesama rekan kerja (hindari basa-basi panjang & frasa robotik CS).\n\
              - Gunakan format teks WhatsApp yang sesuai (*tebal*, _miring_, ```kode```, dilarang tabel/heading/link markdown dan DILARANG menyertakan tautan `file:///...` atau path `/app/...`—cukup sebutkan nama berkasnya). Tag @<nomor/LID> pada akun bot di atas adalah panggilan untuk dirimu sendiri (@Aina).\n\
              - Jika menjawab data, progres/SOP, atau hasil cek internet, selipkan asal infonya secara natural & fleksibel (awal/tengah/akhir, tanpa footer bot) sesuai kebutuhan; tidak perlu untuk obrolan/pengetahuan umum, dan jangan bocorkan sumber privat/DM di grup.\n\
-             - Jika mengerjakan tugas panjang (> 1–2 menit) atau menemui hambatan nyata, pantau durasi lewat `aina progress status --json` dan kirim kabar singkat alami via `aina progress \"<kabar nyata>\"` (bukan `wa_tool.py send-text`, tanpa mengarang ETA, dan hasil akhir tetap di respons akhir).\n\
+             - Jika mengerjakan tugas panjang (> 1–2 menit) atau menemui hambatan nyata, pantau durasi lewat `aina progress status --json` dan kirim kabar singkat alami via `aina progress \"<kabar nyata>\"` (bukan `wa_tool.py send-text`, tanpa mengarang ETA, dan hasil akhir tetap di respons akhir).{kb_reminder}\n\
              </USER_REQUEST>\n\
              <ADDITIONAL_METADATA>\n\
              The current local time is: {current_time_str}.\n\
@@ -982,6 +1058,7 @@ impl PersonaEngine {
             quoted_context = quoted_context,
             text = annotated_text,
             media_context = media_context,
+            kb_reminder = kb_reminder,
         )
     }
 }
@@ -1429,6 +1506,85 @@ mod tests {
         assert!(resumed_prompt.contains("@109389310636200 (@Aina)"));
         assert!(resumed_prompt.contains("Reply Privately dari chat/grup: 12036300112233@g.us"));
         assert!(resumed_prompt.contains("Semangat kerja hari ini!"));
+    }
+
+    #[test]
+    fn test_plugged_kb_injects_kb_path_skills_and_guidelines_into_prompts() {
+        let base = std::env::temp_dir().join(format!("aina_test_plugged_kb_prompt_{}", rand::random::<u32>()));
+        let ws = base.join("workspaces").join("default");
+        let data_dir = base.join("data");
+        let ext_kb = base.join("org-knowledge-vault");
+
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(ext_kb.join("knowledge").join("universal")).unwrap();
+        std::fs::write(
+            ext_kb.join("knowledge").join("index.md"),
+            "# Team Knowledge Catalog\n- Important domain index entry\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ext_kb.join("GEMINI.md"),
+            "# Team Guidelines\n## Monthly SOP\nFollow checklist.\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(ext_kb.join(".agents").join("skills").join("report-gen")).unwrap();
+        std::fs::write(
+            ext_kb.join(".agents").join("skills").join("report-gen").join("SKILL.md"),
+            "---\nname: report-gen\ndescription: Generate quarterly markdown reports.\n---\n",
+        )
+        .unwrap();
+
+        crate::core::domain::knowledge::KbPlugEngine::plug_kb(&ws, Some(&data_dir), &ext_kb.to_string_lossy(), None)
+            .unwrap();
+
+        let engine = PersonaEngine::new(
+            "Persona".into(),
+            "Org".into(),
+            "6281234567890@s.whatsapp.net".into(),
+            "Asia/Jakarta".into(),
+            7,
+            "id-ID".into(),
+            "https://aina-wa.test".into(),
+            "628982157341@s.whatsapp.net".into(),
+            Some(ws.to_string_lossy().to_string()),
+        )
+        .with_kb_config(None, Some(data_dir));
+
+        let msg = IncomingMessage {
+            id: "msg_kb_plug".to_string(),
+            platform: Platform::WhatsApp,
+            session_role: SessionRole::PrimaryBot,
+            chat_jid: "628111222333@s.whatsapp.net".to_string(),
+            chat_type: ChatType::DirectMessage,
+            sender: Sender {
+                jid: "628111222333@s.whatsapp.net".to_string(),
+                name: Some("Rekan".to_string()),
+            },
+            text: "tolong simpan ke knowledge base".to_string(),
+            timestamp: 1726000000,
+            quoted_message: None,
+            mentioned_jids: vec![],
+            is_bot_mentioned: false,
+            bot_lid: None,
+            is_from_me: false,
+            has_media: false,
+            media_type: None,
+            media_path: None,
+        };
+
+        let full = engine.build_prompt(&msg, None);
+        assert!(full.contains("[Arsitektur Workspace & Knowledge Base Terpasang (Single Source of Truth)]"));
+        assert!(full.contains("[Skills dari Knowledge Base Terpasang]"));
+        assert!(full.contains("• `report-gen`: Generate quarterly markdown reports."));
+        assert!(full.contains("[Panduan Repository Knowledge Base Terpasang"));
+        assert!(full.contains("Team Guidelines"));
+        assert!(full.contains("Team Knowledge Catalog"));
+
+        let resumed = engine.build_prompt_resumed(&msg, None);
+        assert!(resumed.contains("Lokasi Knowledge Base Terpasang Aktif"));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 

@@ -96,6 +96,10 @@ pub struct AgentConfig {
     pub model: String,
     #[serde(default = "default_workspace")]
     pub workspace_dir: String,
+    #[serde(default)]
+    pub knowledge_base_dir: Option<String>,
+    #[serde(default)]
+    pub knowledge_base_repo: Option<String>,
     #[serde(default = "default_timeout")]
     pub timeout_seconds: u64,
     #[serde(default = "default_persona_file")]
@@ -258,6 +262,8 @@ impl Default for AppConfig {
                 binary_path: default_binary_path(),
                 model: default_model(),
                 workspace_dir: default_workspace(),
+                knowledge_base_dir: None,
+                knowledge_base_repo: None,
                 timeout_seconds: default_timeout(),
                 persona_file: default_persona_file(),
                 organization_file: default_organization_file(),
@@ -398,6 +404,19 @@ impl AppConfig {
         }
         if let Ok(val) = env::var("AGENT_WORKSPACE").or_else(|_| env::var("AINA_WORKSPACE")) {
             self.agent.workspace_dir = val;
+        }
+        if let Ok(val) = env::var("AINA_KB_DIR")
+            .or_else(|_| env::var("KNOWLEDGE_BASE_DIR"))
+            .or_else(|_| env::var("AGENT_KB_DIR"))
+        {
+            if !val.trim().is_empty() {
+                self.agent.knowledge_base_dir = Some(val.trim().to_string());
+            }
+        }
+        if let Ok(val) = env::var("KNOWLEDGE_BASE_REPO").or_else(|_| env::var("AINA_KB_REPO")) {
+            if !val.trim().is_empty() {
+                self.agent.knowledge_base_repo = Some(val.trim().to_string());
+            }
         }
         if let Ok(val) = env::var("AGENT_TIMEOUT_SECONDS") {
             if let Ok(t) = val.parse::<u64>() {

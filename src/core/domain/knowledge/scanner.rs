@@ -16,36 +16,43 @@ impl DocumentScanner {
             || (s.len() == 7 && s.chars().take(4).all(|c| c.is_ascii_digit()) && &s[4..6] == "-Q")
     }
 
-    /// Scan universal documentation in `knowledge/universal/*.md` and root `facts.md`, `procedures.md`
+    /// Scan universal documentation in `knowledge/universal/*.md`, root `facts.md`/`procedures.md`/`guidelines.md`,
+    /// and optionally `<repo>/docs/*.md` when present in a plugged KB repository.
     pub fn scan_universal<P: AsRef<Path>>(workspace_dir: P) -> Vec<UniversalDoc> {
         let ws = workspace_dir.as_ref();
         let knowledge_dir = ws.join("knowledge");
-        if !knowledge_dir.is_dir() {
+        let root_docs_dir = ws.join("docs");
+        if !knowledge_dir.is_dir() && !root_docs_dir.is_dir() && !ws.join("README.md").is_file() {
             return Vec::new();
         }
 
         let mut docs = Vec::new();
         let mut candidates = Vec::new();
 
-        // 1. Files in knowledge/universal/
-        let uni_dir = knowledge_dir.join("universal");
-        if uni_dir.is_dir() {
-            if let Ok(entries) = std::fs::read_dir(&uni_dir) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("md") {
-                        candidates.push(path);
+        // 1. Files in knowledge/universal/ and/or <repo>/docs/
+        for dir_cand in [knowledge_dir.join("universal"), root_docs_dir] {
+            if dir_cand.is_dir() {
+                if let Ok(entries) = std::fs::read_dir(&dir_cand) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("md") {
+                            candidates.push(path);
+                        }
                     }
                 }
             }
         }
 
         // 2. Standard top-level knowledge files
-        for fname in &["facts.md", "procedures.md", "guidelines.md"] {
-            let p = knowledge_dir.join(fname);
-            if p.is_file() {
-                candidates.push(p);
+        if knowledge_dir.is_dir() {
+            for fname in &["facts.md", "procedures.md", "guidelines.md"] {
+                let p = knowledge_dir.join(fname);
+                if p.is_file() {
+                    candidates.push(p);
+                }
             }
+        } else if ws.join("README.md").is_file() {
+            candidates.push(ws.join("README.md"));
         }
 
         for path in candidates {
@@ -105,6 +112,8 @@ impl DocumentScanner {
             ws.join("knowledge").join("kegiatan"),
             ws.join("knowledge").join("activities"),
             ws.join("kegiatan"),
+            ws.join("activities"),
+            ws.join("projects"),
         ];
 
         for base in base_dirs {

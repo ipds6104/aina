@@ -61,3 +61,18 @@ pub fn resolve_workspace(args: &[String]) -> PathBuf {
 
     PathBuf::from("workspaces/default")
 }
+
+/// Resolves the active Knowledge Base directory for `aina kb ...` commands.
+/// Honors explicit `--workspace`/`-w` flags when provided; otherwise uses the
+/// plugged KB repository if configured, falling back to `resolve_workspace`.
+pub fn resolve_kb_workspace(args: &[String]) -> PathBuf {
+    let mut idx = 0;
+    while idx < args.len() {
+        if (args[idx] == "--workspace" || args[idx] == "-w") && idx + 1 < args.len() {
+            return resolve_workspace(args);
+        }
+        idx += 1;
+    }
+    let runtime_ws = resolve_workspace(args);
+    crate::core::domain::knowledge::KbPlugEngine::resolve_effective_kb_dir(&runtime_ws, None)
+}

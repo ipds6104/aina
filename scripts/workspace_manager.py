@@ -87,6 +87,24 @@ def resolve_workspace_dir(ws_input: str | None = None) -> Path:
         # Jika user memasukkan slug baru untuk pembuatan atau operasi
         return slug_cand
 
+    for env_key in ("AINA_KB_DIR", "KNOWLEDGE_BASE_DIR", "AGENT_KB_DIR"):
+        if os.environ.get(env_key):
+            kb_p = Path(os.environ[env_key]).resolve()
+            if kb_p.is_dir():
+                return kb_p
+
+    ws_base = Path(os.environ.get("AGENT_WORKSPACE", "")).resolve() if os.environ.get("AGENT_WORKSPACE") else (get_workspaces_root() / "default")
+    for mount_file in (ws_base / ".agents" / "kb_mount.json", Path("/app/data/kb_mount.json"), REPO_ROOT / "data" / "kb_mount.json"):
+        if mount_file.is_file():
+            try:
+                import json
+                data = json.loads(mount_file.read_text(encoding="utf-8"))
+                mounted = Path(data.get("kb_dir", ""))
+                if mounted.is_dir():
+                    return mounted.resolve()
+            except Exception:
+                pass
+
     if os.environ.get("AGENT_WORKSPACE"):
         p = Path(os.environ["AGENT_WORKSPACE"]).resolve()
         if p.is_dir():

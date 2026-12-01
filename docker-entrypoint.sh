@@ -123,17 +123,59 @@ if [ -n "$USER_SKILLS_REPO" ]; then
     fi
 fi
 
-# Multi-entry skills.json discovery bridge for Antigravity CLI
-cat << 'EOF' > "${AGENT_WORKSPACE:-/app/workspaces/default}/.agents/skills.json"
-{
-  "entries": [
-    { "path": "/app/skills" },
-    { "path": "/app/data/custom-skills" },
-    { "path": "skills" },
-    { "path": "data/custom-skills" }
-  ]
-}
-EOF
+# Resolve optional Pluggable Knowledge Base Repository (AINA_KB_REPO / KNOWLEDGE_BASE_REPO / AINA_KB_DIR / kb_mount.json)
+WS_PATH="${AGENT_WORKSPACE:-/app/workspaces/default}"
+RESOLVED_KB_REPO="${KNOWLEDGE_BASE_REPO:-$AINA_KB_REPO}"
+RESOLVED_KB_DIR="${AINA_KB_DIR:-${KNOWLEDGE_BASE_DIR:-$AGENT_KB_DIR}}"
+
+if [ -n "$RESOLVED_KB_REPO" ]; then
+    TARGET_KB_DIR="${RESOLVED_KB_DIR:-/app/data/knowledge-base}"
+    echo "Syncing plugged Knowledge Base repository to $TARGET_KB_DIR..."
+    if [ ! -d "$TARGET_KB_DIR/.git" ]; then
+        mkdir -p "$(dirname "$TARGET_KB_DIR")"
+        git clone "$RESOLVED_KB_REPO" "$TARGET_KB_DIR" 2>/dev/null || true
+    else
+        (cd "$TARGET_KB_DIR" && git pull --rebase --autostash) 2>/dev/null || true
+    fi
+    RESOLVED_KB_DIR="$TARGET_KB_DIR"
+fi
+
+if [ -z "$RESOLVED_KB_DIR" ]; then
+    for mount_file in "$WS_PATH/.agents/kb_mount.json" "/app/data/kb_mount.json"; do
+        if [ -f "$mount_file" ]; then
+            CAND_KB=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("kb_dir",""))' "$mount_file" 2>/dev/null || true)
+            if [ -n "$CAND_KB" ] && [ -d "$CAND_KB" ]; then
+                RESOLVED_KB_DIR="$CAND_KB"
+                break
+            fi
+        fi
+    done
+fi
+
+if [ -z "$RESOLVED_KB_DIR" ] && { [ -d "/app/data/knowledge-base/.git" ] || [ -d "/app/data/knowledge-base/knowledge" ]; }; then
+    RESOLVED_KB_DIR="/app/data/knowledge-base"
+fi
+
+# Multi-entry skills.json discovery bridge for Antigravity CLI (includes plugged KB skills if any)
+python3 - "$WS_PATH" "$RESOLVED_KB_DIR" << 'PYEOF' 2>/dev/null || true
+import json, os, sys
+ws, kb = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 else "")
+entries = [
+    {"path": "/app/skills"},
+    {"path": "/app/data/custom-skills"},
+    {"path": "skills"},
+    {"path": "data/custom-skills"},
+]
+if kb and os.path.isdir(kb):
+    for sub in (".agents/skills", "skills"):
+        p = os.path.join(kb, sub)
+        if os.path.isdir(p) and not any(e["path"] == p for e in entries):
+            entries.append({"path": p})
+os.makedirs(os.path.join(ws, ".agents"), exist_ok=True)
+with open(os.path.join(ws, ".agents", "skills.json"), "w") as f:
+    json.dump({"entries": entries}, f, indent=2)
+    f.write("\n")
+PYEOF
 
 # Mount/Sync built-in skills from image to global config and workspace
 if [ -d "/app/skills" ]; then
@@ -172,6 +214,31 @@ if [ -d "/app/data/custom-skills" ]; then
             chmod -R +x "$skill_dir/scripts" 2>/dev/null || true
         fi
     done
+fi
+
+# Link skills from plugged external Knowledge Base repository safely without clobbering core skills
+if [ -n "$RESOLVED_KB_DIR" ] && [ -d "$RESOLVED_KB_DIR" ]; then
+    WS_SKILLS_DIR="$WS_PATH/.agents/skills"
+    mkdir -p "$WS_SKILLS_DIR"
+    for kb_skill_root in "$RESOLVED_KB_DIR/.agents/skills" "$RESOLVED_KB_DIR/skills"; do
+        if [ -d "$kb_skill_root" ]; then
+            for skill_dir in "$kb_skill_root"/*; do
+                if [ -d "$skill_dir" ] && [ -f "$skill_dir/SKILL.md" ]; then
+                    skill_name=$(basename "$skill_dir")
+                    target_link="$WS_SKILLS_DIR/$skill_name"
+                    if [ -d "$target_link" ] && [ ! -L "$target_link" ]; then
+                        continue
+                    fi
+                    ln -sfn "$skill_dir" "$target_link"
+                    chmod -R +x "$skill_dir/scripts" 2>/dev/null || true
+                fi
+            done
+        fi
+    done
+    # Only bridge `<workspace>/knowledge` -> `<kb>/knowledge` when workspace has no existing real knowledge folder
+    if [ -d "$RESOLVED_KB_DIR/knowledge" ] && { [ ! -e "$WS_PATH/knowledge" ] || [ -L "$WS_PATH/knowledge" ]; }; then
+        ln -sfn "$RESOLVED_KB_DIR/knowledge" "$WS_PATH/knowledge" 2>/dev/null || true
+    fi
 fi
 
 # Optional Infisical machine identity auto-authentication (only when explicitly configured by operator)
