@@ -255,7 +255,7 @@ aina workspace gh-create knowledge-base-tim
    # WHATSMEOW_COMPANION_NAME=Owner (Personal)
    # WHATSMEOW_COMPANION_SESSION_ID=companion
 
-   AGENT_MODEL=gemini-3.8-flash-medium
+   AGENT_MODEL=gemini-4-hydrogen-medium
    AGENT_WORKSPACE=/app/workspaces/default
    DATABASE_PATH=/app/data/aina.db
    ```
@@ -466,35 +466,35 @@ Aina mengutamakan efisiensi dan kecepatan respons dengan memprioritaskan keluarg
 
 | Model | Karakteristik | Estimasi Latensi | Penggunaan Terbaik |
 | :--- | :--- | :--- | :--- |
-| **`gemini-3.8-flash-medium`** | **Default / Rekomendasi** | **5 – 15 detik** | Cepat, seimbang, pemikiran mendalam, bebas timeout. |
-| **`gemini-3.8-flash-high`** | Penalaran Tinggi | 15 – 35 detik | Arsitektur kompleks, refaktor besar, analisis data rumit. |
-| **`gemini-3.8-flash-low`** | Respons Kilat | < 3 detik | Sapaan santai, konfirmasi cepat, obrolan kasual. |
-| **`gemini-3.1-pro-high`** | Deep Coding | 20 – 45 detik | Debugging kode tingkat lanjut, penulisan script besar. |
-| **`claude-opus-4-6-thinking`** | **Khusus Eksplisit** | 60 – 120 detik | Hanya aktif jika user meminta: *"Aina, pakai model opus"*. |
-| **`claude-sonnet-4-6`** | Penalaran Menengah-Tinggi | 30 – 60 detik | Alternatif penalaran Claude untuk analisis mendalam. |
+| **`gemini-4-hydrogen-medium`** | **Default / Rekomendasi** | **5 - 15 detik** | Cepat, seimbang, pemikiran mendalam, bebas timeout. |
+| **`gemini-4-hydrogen-high`** | Penalaran Tinggi | 15 - 35 detik | Arsitektur kompleks, refaktor besar, analisis data rumit. |
+| **`gemini-4-hydrogen-xhigh`** | Penalaran Ekstra Tinggi | 25 - 60 detik | Masalah tersulit atau riset mendalam. |
+| **`gemini-4-hydrogen-low`** | Respons Kilat | < 5 detik | Sapaan santai, konfirmasi cepat, obrolan kasual. |
+| **`auto`** | **Auto-Select Dinamis** | **Bervariasi** | Otomatis memilih model Gemini `-medium` terbaru dari `agy models`. |
 
 ### Cara Mengganti Model AI:
 1. **Via Native Rust CLI (Rekomendasi)**:
    ```bash
    aina model get                           # Tampilkan model aktif saat ini
-   aina model list                          # Daftar model yang didukung & status aktif
-   aina model set gemini-3.8-flash-high     # Ganti model seketika di runtime
+   aina model list                          # Daftar model live dari `agy models`
+   aina model set gemini-4-hydrogen-high    # Ganti model seketika di runtime
+   aina model set auto                      # Pilih otomatis dari katalog live CLI
    ```
 2. **Via Chat WhatsApp / Simulator**:
    - Cek model aktif: `/model status` atau `/model list`
-   - Ganti model instan: `/model <nama_model>` (contoh: `/model gemini-3.8-flash-high` atau `/model opus`)
+   - Ganti model instan: `/model <nama_model>` (contoh: `/model gemini-4-hydrogen-high` atau `/model auto`)
 3. **Via Web Dashboard**:
-   - Klik **⚡ Ganti** pada info *Model AI Aktif* di dashboard utama (`https://aina.domainkamu.com`).
+   - Klik tombol Ganti pada info *Model AI Aktif* di dashboard utama (`https://aina.domainkamu.com`).
 4. **Via Skrip Python (Legacy Fallback)**:
    ```bash
-   python3 scripts/model_control.py set gemini-3.8-flash-high
+   python3 scripts/model_control.py set gemini-4-hydrogen-high
    ```
 5. **Via REST API (Automasi / CI)**:
    ```bash
    curl -X POST http://localhost:8090/api/model \
      -H "Content-Type: application/json" \
      -H "X-Admin-Key: AINA-XXXXXX" \
-     -d '{"model": "gemini-3.8-flash-high"}'
+     -d '{"model": "gemini-4-hydrogen-high"}'
    ```
 
 ---
@@ -680,7 +680,7 @@ aina policy revoke-user 6281234567890@s.whatsapp.net --json
 # 6. Kontrol & Pengalihan Model AI Runtime
 aina model get
 aina model list
-aina model set gemini-3.8-flash-high
+aina model set gemini-4-hydrogen-high
 
 # 7. Validasi Kerapian Basis Pengetahuan (Linter & Auto-Heal)
 aina kb lint --workspace default
@@ -904,7 +904,7 @@ Aina didesain dengan prinsip **Privacy-First & Zero Leakage** untuk lingkungan k
 | `WHATSMEOW_SEND_ENDPOINT` | `/api/v1/messages/send-text` | Endpoint kirim pesan teks Whatsmeow (fallback: `/send/message`) |
 | `WHATSMEOW_PRESENCE_ENDPOINT` | `/send/presence` | Endpoint penanda *typing presence* Whatsmeow |
 | `AGENT_BINARY_PATH` | `agy` | Lokasi biner Antigravity CLI (otomatis mendeteksi PATH) |
-| `AGENT_MODEL` | `gemini-3.8-flash-medium` | Model AI default bawaan |
+| `AGENT_MODEL` | `gemini-4-hydrogen-medium` | Model AI default bawaan (`auto` untuk pemilihan otomatis via `agy models`) |
 | `AGENT_WORKSPACE` | `./workspaces/default` | Direktori kerja aktif bawaan agen (`/app/workspaces/default` di container) |
 | `AGENT_TIMEOUT_SECONDS` | `300` | Batas waktu timeout eksekusi agent dalam detik |
 | `DATABASE_PATH` | `data/aina.db` | Path berkas SQLite database (`/app/data/aina.db` di container) |

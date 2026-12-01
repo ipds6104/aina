@@ -16,7 +16,11 @@ use super::account_pool::{
     extract_email_from_token, extract_quota_cooldown_duration, is_auth_error, is_quota_error,
     is_transient_error, TokenPoolManager,
 };
-use super::models::{fetch_models_from_agy_cli_with_binary, resolve_model_name};
+use super::models::{
+    effort_tier_for_model, fetch_models_from_agy_cli_with_binary, is_effort_unsupported_error,
+    is_unsupported_model_error, resolve_model_name, select_compatible_model, AUTO_MODEL_ALIAS,
+    DEFAULT_MODEL, ModelSource,
+};
 use super::oauth;
 use super::sanitizer::sanitize_agent_response;
 
@@ -181,6 +185,59 @@ impl AntigravityCliAdapter {
 }
 
 impl AntigravityCliAdapter {
+    /// Attempts to recover from an unsupported/retired model error by querying live
+    /// `agy models` discovery or bypassing `--effort` if the CLI rejects the flag.
+    async fn attempt_model_recovery(
+        &self,
+        bin_path: &std::path::Path,
+        active_model: &mut String,
+        model_override: Option<&str>,
+        err_msg: &str,
+        model_recovery_used: &mut bool,
+        effort_bypass_used: &mut bool,
+        skip_effort: &mut bool,
+    ) -> bool {
+        if !is_unsupported_model_error(err_msg) {
+            return false;
+        }
+
+        if !*model_recovery_used {
+            *model_recovery_used = true;
+            let discovery =
+                fetch_models_from_agy_cli_with_binary(&bin_path.to_string_lossy()).await;
+            if discovery.source == ModelSource::Dynamic {
+                if let Some(replacement) =
+                    select_compatible_model(&discovery.models, active_model)
+                {
+                    if !replacement.eq_ignore_ascii_case(active_model) {
+                        warn!(
+                            "Active model '{}' rejected by AGY CLI; auto-switching to compatible live model '{}'",
+                            active_model, replacement
+                        );
+                        *active_model = replacement.clone();
+                        if model_override.is_none() {
+                            *self.model.write().await = replacement;
+                        }
+                        *skip_effort = false;
+                        return true;
+                    }
+                }
+            }
+        }
+
+        if is_effort_unsupported_error(err_msg) && !*effort_bypass_used {
+            *effort_bypass_used = true;
+            *skip_effort = true;
+            warn!(
+                "AGY CLI rejected --effort for model '{}'; retrying without --effort flag",
+                active_model
+            );
+            return true;
+        }
+
+        false
+    }
+
     /// Core execution path shared by all `AgentEnginePort` entry points.
     async fn run_agent(
         &self,
@@ -192,12 +249,22 @@ impl AntigravityCliAdapter {
         authority: Authority,
         timeout_override: Option<Duration>,
     ) -> anyhow::Result<AgentResponse> {
-        let active_model = match model_override {
+        let bin_path = self.resolve_binary();
+
+        let mut active_model = match model_override {
             Some(m) if !m.trim().is_empty() => resolve_model_name(m)?,
             _ => self.model.read().await.clone(),
         };
-
-        let bin_path = self.resolve_binary();
+        if active_model.eq_ignore_ascii_case(AUTO_MODEL_ALIAS) {
+            let discovery =
+                fetch_models_from_agy_cli_with_binary(&bin_path.to_string_lossy()).await;
+            let chosen = select_compatible_model(&discovery.models, AUTO_MODEL_ALIAS)
+                .unwrap_or_else(|| DEFAULT_MODEL.to_string());
+            if model_override.is_none() && discovery.source == ModelSource::Dynamic {
+                *self.model.write().await = chosen.clone();
+            }
+            active_model = chosen;
+        }
 
         // Ensure workspace directory exists
         if !self.workspace_dir.exists() {
@@ -216,7 +283,12 @@ impl AntigravityCliAdapter {
             .await
             .map_err(|e| anyhow::anyhow!("Gagal memperoleh izin konkurensi (semaphore error): {}", e))?;
 
-        for attempt in 0..max_attempts {
+        let mut attempt = 0usize;
+        let mut model_recovery_used = false;
+        let mut effort_bypass_used = false;
+        let mut skip_effort = false;
+
+        while attempt < max_attempts {
             let active_lease = self.pool_manager.lease_next_token(attempt).await;
             let active_acc = active_lease.as_ref().map(|l| l.token.clone());
 
@@ -230,16 +302,10 @@ impl AntigravityCliAdapter {
                 }
             }
 
-            let effort_tier = if active_model.ends_with("-high") || active_model.contains("-high") {
-                Some("high")
-            } else if active_model.ends_with("-low") || active_model.contains("-low") {
-                Some("low")
-            } else if active_model.ends_with("-medium") || active_model.contains("-medium") {
-                Some("medium")
-            } else if active_model.contains("thinking") {
-                Some("high")
-            } else {
+            let effort_tier = if skip_effort {
                 None
+            } else {
+                effort_tier_for_model(&active_model)
             };
 
             let effective_timeout = timeout_override.unwrap_or(self.timeout_duration);
@@ -339,7 +405,8 @@ impl AntigravityCliAdapter {
                                 .mark_cooldown(acc.id, Duration::from_secs(300), Some("CLI Execution Timeout (300s)"))
                                 .await;
                         }
-                        if attempt + 1 < max_attempts {
+                        attempt += 1;
+                        if attempt < max_attempts {
                             continue;
                         }
                     }
@@ -367,6 +434,21 @@ impl AntigravityCliAdapter {
                     format!("Process exited with status code {:?}", output.status.code())
                 };
 
+                if self
+                    .attempt_model_recovery(
+                        &bin_path,
+                        &mut active_model,
+                        model_override,
+                        &err_msg,
+                        &mut model_recovery_used,
+                        &mut effort_bypass_used,
+                        &mut skip_effort,
+                    )
+                    .await
+                {
+                    continue;
+                }
+
                 let is_transient = is_transient_error(&err_msg);
                 let is_quota = is_quota_error(&err_msg);
                 let is_auth = is_auth_error(&err_msg);
@@ -382,16 +464,20 @@ impl AntigravityCliAdapter {
                     }
                 }
 
-                if (is_transient || is_quota || is_auth) && attempt + 1 < max_attempts {
-                    let acc_desc = active_acc.as_ref()
-                        .map(|a| format!("#{} ({})", a.id, a.masked_email().unwrap_or_else(|| a.label.clone())))
-                        .unwrap_or_else(|| "unknown".to_string());
-                    warn!(
-                        "Attempt {}/{} failed on {} with recoverable error (quota={}, auth={}, transient={}). Retrying with next account...",
-                        attempt + 1, max_attempts, acc_desc, is_quota, is_auth, is_transient
-                    );
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                    continue;
+                if is_transient || is_quota || is_auth {
+                    let next_attempt = attempt + 1;
+                    if next_attempt < max_attempts {
+                        let acc_desc = active_acc.as_ref()
+                            .map(|a| format!("#{} ({})", a.id, a.masked_email().unwrap_or_else(|| a.label.clone())))
+                            .unwrap_or_else(|| "unknown".to_string());
+                        warn!(
+                            "Attempt {}/{} failed on {} with recoverable error (quota={}, auth={}, transient={}). Retrying with next account...",
+                            next_attempt, max_attempts, acc_desc, is_quota, is_auth, is_transient
+                        );
+                        attempt = next_attempt;
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        continue;
+                    }
                 }
 
                 let acc_tag = active_acc.as_ref()
@@ -438,6 +524,21 @@ impl AntigravityCliAdapter {
                             });
                         }
 
+                        if self
+                            .attempt_model_recovery(
+                                &bin_path,
+                                &mut active_model,
+                                model_override,
+                                &err_text,
+                                &mut model_recovery_used,
+                                &mut effort_bypass_used,
+                                &mut skip_effort,
+                            )
+                            .await
+                        {
+                            continue;
+                        }
+
                         if let Some(ref acc) = active_acc {
                             if is_err_quota {
                                 let cooldown = extract_quota_cooldown_duration(&err_text);
@@ -448,20 +549,24 @@ impl AntigravityCliAdapter {
                                 self.pool_manager.mark_cooldown(acc.id, Duration::from_secs(60), Some("Transient Service Error")).await;
                             }
                         }
-                        if attempt + 1 < max_attempts && (is_err_quota || is_err_auth || is_err_transient) {
-                            let acc_desc = active_acc.as_ref()
-                                .map(|a| format!("#{} ({})", a.id, a.masked_email().unwrap_or_else(|| a.label.clone())))
-                                .unwrap_or_else(|| "unknown".to_string());
-                            warn!(
-                                "Attempt {}/{} returned error payload on {}. Retrying with next account...",
-                                attempt + 1, max_attempts, acc_desc
-                            );
-                            if is_err_transient && target_conv_id.is_some() {
-                                warn!("Transient error on session {:?}. Dropping bloated session and retrying with fresh session.", target_conv_id);
-                                target_conv_id = None;
+                        if is_err_quota || is_err_auth || is_err_transient {
+                            let next_attempt = attempt + 1;
+                            if next_attempt < max_attempts {
+                                let acc_desc = active_acc.as_ref()
+                                    .map(|a| format!("#{} ({})", a.id, a.masked_email().unwrap_or_else(|| a.label.clone())))
+                                    .unwrap_or_else(|| "unknown".to_string());
+                                warn!(
+                                    "Attempt {}/{} returned error payload on {}. Retrying with next account...",
+                                    next_attempt, max_attempts, acc_desc
+                                );
+                                if is_err_transient && target_conv_id.is_some() {
+                                    warn!("Transient error on session {:?}. Dropping bloated session and retrying with fresh session.", target_conv_id);
+                                    target_conv_id = None;
+                                }
+                                attempt = next_attempt;
+                                tokio::time::sleep(Duration::from_millis(500)).await;
+                                continue;
                             }
-                            tokio::time::sleep(Duration::from_millis(500)).await;
-                            continue;
                         }
                         let acc_tag = active_acc.as_ref()
                             .map(|a| format!("[Akun #{} ({})] ", a.id, a.masked_email().unwrap_or_else(|| a.label.clone())))
@@ -559,10 +664,37 @@ impl AgentEnginePort for AntigravityCliAdapter {
     }
 
     async fn set_model(&self, model: &str) -> anyhow::Result<()> {
-        let validated = resolve_model_name(model)?;
+        let mut validated = resolve_model_name(model)?;
+        if validated.eq_ignore_ascii_case(AUTO_MODEL_ALIAS) {
+            let bin = self.resolve_binary();
+            let discovery =
+                fetch_models_from_agy_cli_with_binary(&bin.to_string_lossy()).await;
+            validated = select_compatible_model(&discovery.models, AUTO_MODEL_ALIAS)
+                .unwrap_or_else(|| DEFAULT_MODEL.to_string());
+        }
         let mut lock = self.model.write().await;
         *lock = validated;
         Ok(())
+    }
+
+    async fn reconcile_model_with_cli(&self) -> Option<(String, String)> {
+        let bin = self.resolve_binary();
+        let discovery = fetch_models_from_agy_cli_with_binary(&bin.to_string_lossy()).await;
+        if discovery.source != ModelSource::Dynamic {
+            return None;
+        }
+        let current = self.model.read().await.clone();
+        let chosen = select_compatible_model(&discovery.models, &current)?;
+        if chosen.eq_ignore_ascii_case(&current) {
+            return None;
+        }
+        warn!(
+            "Active model '{}' is unavailable or set to auto; reconciled with live AGY CLI to '{}'",
+            current, chosen
+        );
+        let mut lock = self.model.write().await;
+        *lock = chosen.clone();
+        Some((current, chosen))
     }
 
     async fn list_models(&self) -> crate::core::ports::ModelCatalog {
@@ -787,6 +919,69 @@ printf '{"conversation_id":"env_test","status":"DONE","response":"BASE=%s|API=%s
                 admin_cap.token, now
             )
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_runtime_self_heals_retired_model_and_passes_xhigh_effort() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("aina_model_heal_test_{}", rand::random::<u32>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script_path = dir.join("fake_agy_model.sh");
+        // Fake CLI supports `models` returning Gemini 4 Hydrogen variants, rejects
+        // retired `gemini-3.8-flash-medium`, and echoes `--model` + `--effort`.
+        let script = r#"#!/bin/sh
+if [ "$1" = "models" ]; then
+  printf 'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n'
+  printf 'gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)\n'
+  printf 'gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n'
+  exit 0
+fi
+model=""
+effort=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --model) model="$2"; shift 2 ;;
+    --effort) effort="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ "$model" = "gemini-3.9-retired-medium" ]; then
+  echo "error: invalid model selection (--model \"$model\" --effort \"$effort\"): model $model is not recognized as a known model" >&2
+  exit 1
+fi
+printf '{"conversation_id":"heal_1","status":"SUCCESS","response":"MODEL=%s|EFFORT=%s"}\n' "$model" "$effort"
+"#;
+        std::fs::write(&script_path, script).unwrap();
+        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let pool = vec![AccountToken::new(
+            1,
+            "Test-Account".to_string(),
+            Some("test@example.com".to_string()),
+            "tok1".to_string(),
+        )];
+        let adapter = AntigravityCliAdapter::with_pool_manager(
+            &script_path,
+            "gemini-3.9-retired-medium",
+            &dir,
+            15,
+            "http://127.0.0.1:8080",
+            "secret",
+            Arc::new(TokenPoolManager::with_pool(pool)),
+        );
+
+        let res = adapter.execute(None, "hello").await.unwrap();
+        assert_eq!(res.response_text, "MODEL=gemini-4-hydrogen-medium|EFFORT=medium");
+        assert_eq!(adapter.get_model().await, "gemini-4-hydrogen-medium");
+
+        let xhigh_res = adapter
+            .execute_with_model(None, "deep", Some("gemini-4-hydrogen-xhigh"))
+            .await
+            .unwrap();
+        assert_eq!(xhigh_res.response_text, "MODEL=gemini-4-hydrogen-xhigh|EFFORT=xhigh");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

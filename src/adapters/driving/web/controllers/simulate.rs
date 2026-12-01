@@ -160,7 +160,7 @@ pub async fn simulate_handler(
                 }
                 Err(e) => {
                     let reply = format!(
-                        "*Gagal Mengganti Model*\n\n{}\n\nContoh: `/model gemini-3.8-flash-medium`",
+                        "*Gagal Mengganti Model*\n\n{}\n\nContoh: `/model gemini-4-hydrogen-medium`",
                         e
                     );
                     return (

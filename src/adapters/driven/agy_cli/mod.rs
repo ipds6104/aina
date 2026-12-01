@@ -20,8 +20,9 @@ pub use account_pool::{
 pub use adapter::AntigravityCliAdapter;
 #[allow(unused_imports)]
 pub use models::{
-    fetch_models_from_agy_cli, fetch_models_from_agy_cli_with_binary,
-    get_available_models, resolve_model_name,
+    effort_tier_for_model, fetch_models_from_agy_cli, fetch_models_from_agy_cli_with_binary,
+    get_available_models, is_effort_unsupported_error, is_unsupported_model_error,
+    resolve_model_name, select_compatible_model, AUTO_MODEL_ALIAS, DEFAULT_MODEL,
     DynamicModelDiscovery, DynamicModelEntry, ModelSource,
 };
 #[allow(unused_imports)]

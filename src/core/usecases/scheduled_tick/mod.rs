@@ -254,7 +254,7 @@ mod tests {
         ) -> anyhow::Result<crate::core::ports::AgentResponse> {
             anyhow::bail!("Antigravity CLI failed: Eligibility check failed: Your current account is not eligible for Antigravity.")
         }
-        async fn get_model(&self) -> String { "gemini-3.8-flash".to_string() }
+        async fn get_model(&self) -> String { "gemini-4-hydrogen-medium".to_string() }
         async fn set_model(&self, _model: &str) -> anyhow::Result<()> { Ok(()) }
         async fn is_authenticated(&self) -> bool { true }
         async fn save_auth_token(&self, _token_content: &str) -> anyhow::Result<()> { Ok(()) }
@@ -376,7 +376,7 @@ mod tests {
                 duration_seconds: 0.1,
             })
         }
-        async fn get_model(&self) -> String { "gemini-3.8-flash".to_string() }
+        async fn get_model(&self) -> String { "gemini-4-hydrogen-medium".to_string() }
         async fn set_model(&self, _model: &str) -> anyhow::Result<()> { Ok(()) }
         async fn is_authenticated(&self) -> bool { true }
         async fn save_auth_token(&self, _token_content: &str) -> anyhow::Result<()> { Ok(()) }
@@ -477,7 +477,7 @@ mod tests {
             self.execute_with_model(conversation_id, prompt, None).await
         }
 
-        async fn get_model(&self) -> String { "gemini-3.8-flash".to_string() }
+        async fn get_model(&self) -> String { "gemini-4-hydrogen-medium".to_string() }
         async fn set_model(&self, _model: &str) -> anyhow::Result<()> { Ok(()) }
         async fn is_authenticated(&self) -> bool { true }
         async fn save_auth_token(&self, _token_content: &str) -> anyhow::Result<()> { Ok(()) }

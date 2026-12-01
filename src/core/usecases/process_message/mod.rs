@@ -639,7 +639,7 @@ mod tests {
             anyhow::bail!("Antigravity CLI failed: Eligibility check failed: Your current account is not eligible for Antigravity.")
         }
         async fn get_model(&self) -> String {
-            "gemini-3.8-flash".to_string()
+            "gemini-4-hydrogen-medium".to_string()
         }
         async fn set_model(&self, _model: &str) -> anyhow::Result<()> {
             Ok(())
@@ -857,7 +857,7 @@ mod tests {
             })
         }
         async fn get_model(&self) -> String {
-            "gemini-3.8-flash".to_string()
+            "gemini-4-hydrogen-medium".to_string()
         }
         async fn set_model(&self, _model: &str) -> anyhow::Result<()> {
             Ok(())

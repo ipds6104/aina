@@ -163,6 +163,14 @@ pub trait AgentEnginePort: Send + Sync {
     /// Sets the current active default model name.
     async fn set_model(&self, model: &str) -> anyhow::Result<()>;
 
+    /// Reconciles the currently configured active model against live engine
+    /// discovery (`agy models`), automatically switching to a compatible live
+    /// model if the current setting is `"auto"` or no longer supported.
+    /// Returns `Some((previous_model, new_model))` when a switch occurs.
+    async fn reconcile_model_with_cli(&self) -> Option<(String, String)> {
+        None
+    }
+
     /// Returns the live list of models available to the engine.
     ///
     /// Engines backed by the Antigravity CLI discover models by shelling out

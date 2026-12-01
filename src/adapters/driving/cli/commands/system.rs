@@ -73,7 +73,7 @@ pub async fn handle_model(args: &[String]) -> anyhow::Result<()> {
         }
         "set" => {
             if args.len() < 2 {
-                eprintln!("Error: Harap sebutkan nama model. Contoh: aina model set gemini-3.8-flash-high");
+                eprintln!("Error: Harap sebutkan nama model. Contoh: aina model set gemini-4-hydrogen-medium");
                 std::process::exit(1);
             }
             let model_name = &args[1];

@@ -6,6 +6,7 @@ use adapters::driven::{AntigravityCliAdapter, SqliteSessionStore, WhatsmeowHttpA
 use adapters::driving::{create_router, SchedulerRunner, WebhookServerState};
 use config::AppConfig;
 use core::domain::PersonaEngine;
+use core::ports::AgentEnginePort;
 use core::usecases::{ProcessIncomingMessageUseCase, ScheduledTickUseCase};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -168,7 +169,11 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
-    // 4. Start Scheduler & Antigravity CLI Version Watchdog (Driving Adapter)
+    // 4. Start Scheduler, Startup Model Reconciliation & Antigravity CLI Version Watchdog
+    let engine_for_reconcile = Arc::clone(&agent_engine);
+    tokio::spawn(async move {
+        let _ = engine_for_reconcile.reconcile_model_with_cli().await;
+    });
     if config.scheduler.enabled {
         let runner = SchedulerRunner::new(
             Arc::clone(&scheduled_tick_usecase),
@@ -180,6 +185,7 @@ async fn main() -> anyhow::Result<()> {
         std::path::PathBuf::from(&config.agent.binary_path),
         Arc::clone(&whatsapp) as _,
         Arc::clone(&persona_engine),
+        Arc::clone(&agent_engine) as _,
     );
 
     // 5. Setup Code / Admin Key for First-Time Setup Security (128-bit CSPRNG fallback; never empty)

@@ -1,6 +1,6 @@
 use crate::adapters::driven::agy_cli::{is_auto_canary_update_enabled, AgyUpdater};
 use crate::core::domain::{PersonaEngine, SessionRole};
-use crate::core::ports::WhatsAppPort;
+use crate::core::ports::{AgentEnginePort, WhatsAppPort};
 use crate::core::usecases::ScheduledTickUseCase;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -50,6 +50,7 @@ pub fn start_agy_update_watchdog(
     binary_path: PathBuf,
     whatsapp: Arc<dyn WhatsAppPort>,
     persona_engine: Arc<PersonaEngine>,
+    agent_engine: Arc<dyn AgentEnginePort>,
 ) {
     tokio::spawn(async move {
         // Wait 2 minutes after boot so startup & initial traffic remain completely unaffected.
@@ -90,6 +91,7 @@ pub fn start_agy_update_watchdog(
                 match AgyUpdater::perform_canary_update(&binary_path, false, false, false).await {
                     Ok(res) if res.ok && res.status == "updated" => {
                         last_notified_version = Some(latest_ver.clone());
+                        let switched = agent_engine.reconcile_model_with_cli().await;
                         if let Some(admin) = admin_target {
                             let mut msg = format!(
                                 "*[Aina Watchdog] Upgrade Antigravity CLI (`agy`) Berhasil*\n\n\
@@ -100,6 +102,12 @@ pub fn start_agy_update_watchdog(
                                 installed_ver,
                                 res.new_version.as_deref().unwrap_or(&latest_ver)
                             );
+                            if let Some((old_m, new_m)) = switched {
+                                msg.push_str(&format!(
+                                    "\n• Penyesuaian model otomatis: `{}` -> `{}`",
+                                    old_m, new_m
+                                ));
+                            }
                             if let Some(cl) = res.changelog_excerpt {
                                 msg.push_str(&format!("\n\n*Ringkasan Perubahan:*\n{}", cl));
                             }

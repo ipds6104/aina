@@ -143,16 +143,9 @@ pub async fn api_get_models_handler(
     State(state): State<Arc<WebhookServerState>>,
 ) -> impl IntoResponse {
     let current = state.agent_engine.get_model().await;
+    let catalog = state.agent_engine.list_models().await;
 
-    // Dynamically fetch from AGY CLI — falls back to the static catalog (with a
-    // reliable source marker) if the CLI is unavailable.
-    let discovery = crate::adapters::driven::fetch_models_from_agy_cli().await;
-    let source = match discovery.source {
-        crate::adapters::driven::ModelSource::Dynamic => "dynamic",
-        crate::adapters::driven::ModelSource::StaticFallback => "static_fallback",
-    };
-
-    let available: Vec<ModelOption> = discovery
+    let available: Vec<ModelOption> = catalog
         .models
         .into_iter()
         .map(|e| ModelOption {
@@ -165,7 +158,7 @@ pub async fn api_get_models_handler(
     Json(ApiModelsResponse {
         current,
         available,
-        source,
+        source: catalog.source,
     })
 }
 

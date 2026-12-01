@@ -111,7 +111,7 @@ fn default_binary_path() -> String {
 }
 
 fn default_model() -> String {
-    "gemini-3.8-flash-medium".to_string()
+    "gemini-4-hydrogen-medium".to_string()
 }
 
 fn default_workspace() -> String {

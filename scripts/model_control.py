@@ -76,7 +76,7 @@ def main():
         cmd_list()
     elif action == "set":
         if len(sys.argv) < 3:
-            print("Error: Harap sebutkan nama model. Contoh: python3 scripts/model_control.py set gemini-3.8-flash-high")
+            print("Error: Harap sebutkan nama model. Contoh: python3 scripts/model_control.py set gemini-4-hydrogen-medium")
             sys.exit(1)
         cmd_set(sys.argv[2])
     else:

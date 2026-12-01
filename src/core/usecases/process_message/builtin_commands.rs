@@ -210,7 +210,7 @@ pub async fn try_handle_builtin_command(
                 }
                 Err(e) => Some(BuiltinCommandOutcome {
                     reply: format!(
-                        "⚠️ *Gagal Mengganti Model*\n\n{}\n\nContoh: `/model gemini-3.8-flash-medium`",
+                        "⚠️ *Gagal Mengganti Model*\n\n{}\n\nContoh: `/model gemini-4-hydrogen-medium` atau `/model auto`",
                         e
                     ),
                     tool_name: "builtin:model",
@@ -554,7 +554,7 @@ mod tests {
     #[tokio::test]
     async fn non_admin_cannot_change_model() {
         let (dir, store, agent) = setup();
-        let msg = make_msg_in(STRANGER, "/model gemini-3.8-flash-medium", GROUP, ChatType::Group);
+        let msg = make_msg_in(STRANGER, "/model gemini-4-hydrogen-medium", GROUP, ChatType::Group);
         let outcome = try_handle_builtin_command(&msg, &store, &agent, ADMIN)
             .await
             .expect("must be handled with a refusal");
@@ -566,7 +566,7 @@ mod tests {
     #[tokio::test]
     async fn admin_can_change_model() {
         let (dir, store, agent) = setup();
-        let msg = make_msg_in(ADMIN, "/model gemini-3.8-flash-medium", GROUP, ChatType::Group);
+        let msg = make_msg_in(ADMIN, "/model gemini-4-hydrogen-medium", GROUP, ChatType::Group);
         let outcome = try_handle_builtin_command(&msg, &store, &agent, ADMIN)
             .await
             .expect("admin command must be handled");

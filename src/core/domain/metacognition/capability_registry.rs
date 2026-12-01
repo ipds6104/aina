@@ -206,7 +206,7 @@ impl AgentCapabilityManifest {
         Self {
             version: "2.1.0".to_string(),
             model_profile: ModelProfile {
-                model_name: "gemini-3.8-flash-medium".to_string(),
+                model_name: "gemini-4-hydrogen-medium".to_string(),
                 context_window_tokens: 1_048_576,
                 supports_structured_json: true,
                 supports_vision: true,
