@@ -54,28 +54,85 @@ fn static_model_catalog() -> Vec<DynamicModelEntry> {
     .collect()
 }
 
-/// Parses a single line of `agy models` tab-separated output.
-/// Format: `<model-id>\t<Display Name>\n`
-/// Lines that don't contain a tab or valid model ID are silently skipped
-/// (e.g. spinner text "Fetching available models...").
+/// Validates whether a candidate model identifier looks like a genuine model slug.
+fn is_valid_model_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '/'))
+}
+
+/// Parses a single line of `agy models` output.
+/// Supports `<model-id>\t<Display Name>` and space-aligned `<model-id>  <Display Name>`.
 fn parse_agy_models_line(line: &str) -> Option<DynamicModelEntry> {
-    let clean_line = line.rsplit('\r').next().unwrap_or(line);
-    let parts: Vec<&str> = clean_line.splitn(2, '\t').collect();
-    if parts.len() == 2 {
-        let id = parts[0].trim().to_string();
-        let name = parts[1].trim().to_string();
-        let valid_id = !id.is_empty()
-            && id
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '/'));
-        if !valid_id || name.is_empty() {
+    let clean_line = line.rsplit('\r').next().unwrap_or(line).trim();
+    if clean_line.is_empty() {
+        return None;
+    }
+
+    let (raw_id, raw_name) = if let Some((id, name)) = clean_line.split_once('\t') {
+        (id.trim(), name.trim())
+    } else if let Some(gap_idx) = clean_line.find("  ") {
+        let id = clean_line[..gap_idx].trim();
+        let name = clean_line[gap_idx..].trim();
+        // Guard against prose lines: space-separated IDs must include a model delimiter (`-` or `.`).
+        if !id.contains('-') && !id.contains('.') {
             return None;
         }
-        let category = DynamicModelEntry::infer_category(&id);
-        Some(DynamicModelEntry { id, name, category })
+        (id, name)
     } else {
-        None
+        return None;
+    };
+
+    if !is_valid_model_id(raw_id) || raw_name.is_empty() {
+        return None;
     }
+    let category = DynamicModelEntry::infer_category(raw_id);
+    Some(DynamicModelEntry {
+        id: raw_id.to_string(),
+        name: raw_name.to_string(),
+        category,
+    })
+}
+
+/// Parses full `agy models` stdout, supporting JSON arrays/objects as well as text tables.
+pub fn parse_agy_models_output(stdout: &str) -> Vec<DynamicModelEntry> {
+    let trimmed = stdout.trim();
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        let arr_opt = val
+            .as_array()
+            .or_else(|| val.get("models").and_then(|m| m.as_array()));
+        if let Some(arr) = arr_opt {
+            let mut parsed = Vec::new();
+            for item in arr {
+                let id = item
+                    .get("id")
+                    .or_else(|| item.get("model"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                let name = item
+                    .get("name")
+                    .or_else(|| item.get("displayName"))
+                    .or_else(|| item.get("display_name"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or(id);
+                if is_valid_model_id(id) && !name.is_empty() {
+                    parsed.push(DynamicModelEntry {
+                        id: id.to_string(),
+                        name: name.to_string(),
+                        category: DynamicModelEntry::infer_category(id),
+                    });
+                }
+            }
+            if !parsed.is_empty() {
+                return parsed;
+            }
+        }
+    }
+
+    stdout.lines().filter_map(parse_agy_models_line).collect()
 }
 
 /// The source of a dynamic discovery result.
@@ -128,10 +185,7 @@ pub async fn fetch_models_from_agy_cli_with_binary(agy_bin: &str) -> DynamicMode
     match result {
         Ok(Ok(output)) if output.status.success() => {
             let stdout = String::from_utf8_lossy(&output.stdout);
-            let entries: Vec<DynamicModelEntry> = stdout
-                .lines()
-                .filter_map(parse_agy_models_line)
-                .collect();
+            let entries = parse_agy_models_output(&stdout);
 
             if !entries.is_empty() {
                 info!("Dynamic model list fetched from AGY CLI: {} models", entries.len());
@@ -288,11 +342,17 @@ pub fn select_compatible_model(models: &[DynamicModelEntry], requested: &str) ->
 pub fn is_unsupported_model_error(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
     lower.contains("invalid model selection")
+        || lower.contains("invalid model")
         || lower.contains("is not recognized as a known model")
         || lower.contains("--effort is not supported for model")
+        || lower.contains("does not support --effort")
         || lower.contains("unsupported model")
         || lower.contains("unknown model")
+        || lower.contains("no such model")
         || lower.contains("model not found")
+        || lower.contains("model is deprecated")
+        || lower.contains("has been retired")
+        || (lower.contains("available models:") && lower.contains("model"))
 }
 
 /// Detects CLI errors specifically rejecting `--effort` on an otherwise valid model ID.
@@ -495,6 +555,19 @@ mod tests {
         assert_eq!(parsed.id, "gemini-4-hydrogen-medium");
         assert_eq!(parsed.category, "gemini");
         assert!(parse_agy_models_line("Fetching available models...").is_none());
+    }
+
+    #[test]
+    fn test_parse_agy_models_output_handles_json_and_space_columns() {
+        let json_out = r#"[{"id":"gemini-5-helium-medium","name":"Gemini 5 Helium (Medium)"}]"#;
+        let json_parsed = parse_agy_models_output(json_out);
+        assert_eq!(json_parsed.len(), 1);
+        assert_eq!(json_parsed[0].id, "gemini-5-helium-medium");
+
+        let spaced_out = "gemini-5-helium-high    Gemini 5 Helium (High)\nFetching models...\n";
+        let spaced_parsed = parse_agy_models_output(spaced_out);
+        assert_eq!(spaced_parsed.len(), 1);
+        assert_eq!(spaced_parsed[0].id, "gemini-5-helium-high");
     }
 
     #[test]

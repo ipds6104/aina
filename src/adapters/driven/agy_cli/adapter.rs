@@ -184,25 +184,34 @@ impl AntigravityCliAdapter {
     }
 }
 
+#[derive(Default)]
+struct ModelRecoveryState {
+    model_recovery_used: bool,
+    effort_bypass_used: bool,
+    skip_effort: bool,
+    omit_model_flag_used: bool,
+    omit_model_flag: bool,
+}
+
 impl AntigravityCliAdapter {
-    /// Attempts to recover from an unsupported/retired model error by querying live
-    /// `agy models` discovery or bypassing `--effort` if the CLI rejects the flag.
+    /// Attempts 3-tier recovery from an unsupported/retired model error:
+    /// 1) Switch to the highest-ranking compatible model from live `agy models`.
+    /// 2) Drop `--effort` if the CLI rejects the effort tier for a valid model.
+    /// 3) Omit `--model` and `--effort` completely so `agy` uses its server default.
     async fn attempt_model_recovery(
         &self,
         bin_path: &std::path::Path,
         active_model: &mut String,
         model_override: Option<&str>,
         err_msg: &str,
-        model_recovery_used: &mut bool,
-        effort_bypass_used: &mut bool,
-        skip_effort: &mut bool,
+        state: &mut ModelRecoveryState,
     ) -> bool {
         if !is_unsupported_model_error(err_msg) {
             return false;
         }
 
-        if !*model_recovery_used {
-            *model_recovery_used = true;
+        if !state.model_recovery_used {
+            state.model_recovery_used = true;
             let discovery =
                 fetch_models_from_agy_cli_with_binary(&bin_path.to_string_lossy()).await;
             if discovery.source == ModelSource::Dynamic {
@@ -218,18 +227,30 @@ impl AntigravityCliAdapter {
                         if model_override.is_none() {
                             *self.model.write().await = replacement;
                         }
-                        *skip_effort = false;
+                        state.skip_effort = false;
+                        state.omit_model_flag = false;
                         return true;
                     }
                 }
             }
         }
 
-        if is_effort_unsupported_error(err_msg) && !*effort_bypass_used {
-            *effort_bypass_used = true;
-            *skip_effort = true;
+        if is_effort_unsupported_error(err_msg) && !state.effort_bypass_used && !state.omit_model_flag {
+            state.effort_bypass_used = true;
+            state.skip_effort = true;
             warn!(
                 "AGY CLI rejected --effort for model '{}'; retrying without --effort flag",
+                active_model
+            );
+            return true;
+        }
+
+        if !state.omit_model_flag_used {
+            state.omit_model_flag_used = true;
+            state.omit_model_flag = true;
+            state.skip_effort = true;
+            warn!(
+                "Model '{}' unavailable and live discovery did not resolve an alternative; falling back to AGY CLI built-in default",
                 active_model
             );
             return true;
@@ -284,9 +305,7 @@ impl AntigravityCliAdapter {
             .map_err(|e| anyhow::anyhow!("Gagal memperoleh izin konkurensi (semaphore error): {}", e))?;
 
         let mut attempt = 0usize;
-        let mut model_recovery_used = false;
-        let mut effort_bypass_used = false;
-        let mut skip_effort = false;
+        let mut recovery = ModelRecoveryState::default();
 
         while attempt < max_attempts {
             let active_lease = self.pool_manager.lease_next_token(attempt).await;
@@ -302,7 +321,7 @@ impl AntigravityCliAdapter {
                 }
             }
 
-            let effort_tier = if skip_effort {
+            let effort_tier = if recovery.skip_effort || recovery.omit_model_flag {
                 None
             } else {
                 effort_tier_for_model(&active_model)
@@ -321,7 +340,9 @@ impl AntigravityCliAdapter {
             cmd.arg("--output-format").arg("json");
             cmd.arg("--print-timeout").arg(&print_timeout_str);
             cmd.arg("--dangerously-skip-permissions");
-            cmd.arg("--model").arg(&active_model);
+            if !recovery.omit_model_flag {
+                cmd.arg("--model").arg(&active_model);
+            }
             if let Some(eff) = effort_tier {
                 cmd.arg("--effort").arg(eff);
             }
@@ -440,9 +461,7 @@ impl AntigravityCliAdapter {
                         &mut active_model,
                         model_override,
                         &err_msg,
-                        &mut model_recovery_used,
-                        &mut effort_bypass_used,
-                        &mut skip_effort,
+                        &mut recovery,
                     )
                     .await
                 {
@@ -530,9 +549,7 @@ impl AntigravityCliAdapter {
                                 &mut active_model,
                                 model_override,
                                 &err_text,
-                                &mut model_recovery_used,
-                                &mut effort_bypass_used,
-                                &mut skip_effort,
+                                &mut recovery,
                             )
                             .await
                         {
@@ -982,6 +999,57 @@ printf '{"conversation_id":"heal_1","status":"SUCCESS","response":"MODEL=%s|EFFO
             .await
             .unwrap();
         assert_eq!(xhigh_res.response_text, "MODEL=gemini-4-hydrogen-xhigh|EFFORT=xhigh");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_runtime_falls_back_to_cli_default_when_models_discovery_unavailable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("aina_model_omit_test_{}", rand::random::<u32>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script_path = dir.join("fake_agy_omit.sh");
+        // Fake CLI fails `models`, rejects explicit `--model`, succeeds when `--model` is omitted.
+        let script = r#"#!/bin/sh
+if [ "$1" = "models" ]; then
+  exit 1
+fi
+model="OMITTED"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --model) model="$2"; shift 2 ;;
+    --effort) shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ "$model" != "OMITTED" ]; then
+  echo "error: invalid model selection (--model \"$model\"): unsupported model" >&2
+  exit 1
+fi
+printf '{"conversation_id":"omit_1","status":"SUCCESS","response":"USED_DEFAULT"}\n'
+"#;
+        std::fs::write(&script_path, script).unwrap();
+        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let pool = vec![AccountToken::new(
+            1,
+            "Test-Account".to_string(),
+            Some("test@example.com".to_string()),
+            "tok1".to_string(),
+        )];
+        let adapter = AntigravityCliAdapter::with_pool_manager(
+            &script_path,
+            "gemini-4-hydrogen-medium",
+            &dir,
+            15,
+            "http://127.0.0.1:8080",
+            "secret",
+            Arc::new(TokenPoolManager::with_pool(pool)),
+        );
+
+        let res = adapter.execute(None, "hello").await.unwrap();
+        assert_eq!(res.response_text, "USED_DEFAULT");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
