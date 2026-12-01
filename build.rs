@@ -1,33 +1,46 @@
 use std::process::Command;
 
 fn main() {
-    // 1. Git Commit Hash
-    let commit_hash = get_git_commit();
+    let is_release = std::env::var("PROFILE").as_deref() == Ok("release")
+        || std::env::var("AINA_RELEASE_METADATA").as_deref() == Ok("1");
 
-    // 2. Git Branch
+    // 1. Git Commit Hash & Branch
+    let commit_hash = get_git_commit();
     let git_branch = get_git_branch();
 
-    // 3. Build Timestamp
-    let build_time = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| {
-            let secs = d.as_secs();
-            // Basic RFC3339 representation
-            format_timestamp_rfc3339(secs)
-        })
-        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string());
+    // 2. Build Timestamp: only compute live timestamp for release/tagged builds so
+    // dev/test incremental builds do not invalidate the entire crate after git operations.
+    let build_time = if is_release {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| format_timestamp_rfc3339(d.as_secs()))
+            .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
+    } else {
+        "dev-build".to_string()
+    };
 
     println!("cargo:rustc-env=AINA_GIT_COMMIT={}", commit_hash);
     println!("cargo:rustc-env=AINA_GIT_BRANCH={}", git_branch);
     println!("cargo:rustc-env=AINA_BUILD_TIME={}", build_time);
 
-    // Re-run build script if git HEAD or build metadata env vars change
+    // Watch HEAD and only the active local branch ref in release mode (never `.git/refs` globally,
+    // because `git push` mutates `.git/refs/remotes/*` and would trigger unnecessary full rebuilds).
     println!("cargo:rerun-if-changed=.git/HEAD");
-    println!("cargo:rerun-if-changed=.git/refs");
+    if is_release {
+        if let Ok(head) = std::fs::read_to_string(".git/HEAD") {
+            if let Some(ref_path) = head.trim().strip_prefix("ref: ") {
+                let target_ref = format!(".git/{}", ref_path);
+                if std::path::Path::new(&target_ref).exists() {
+                    println!("cargo:rerun-if-changed={}", target_ref);
+                }
+            }
+        }
+    }
     println!("cargo:rerun-if-env-changed=AINA_GIT_COMMIT");
     println!("cargo:rerun-if-env-changed=SOURCE_COMMIT");
     println!("cargo:rerun-if-env-changed=AINA_GIT_BRANCH");
     println!("cargo:rerun-if-env-changed=COOLIFY_BRANCH");
+    println!("cargo:rerun-if-env-changed=AINA_RELEASE_METADATA");
 }
 
 fn format_timestamp_rfc3339(secs: u64) -> String {

@@ -111,7 +111,9 @@ src/
 - **Asinkron**: Gunakan runtime `tokio`. Hindari blocking call (`std::thread::sleep` atau I/O sinkron); gunakan `tokio::time::sleep` dan `tokio::fs`.
 - **Verifikasi Sebelum Commit**:
   - Pastikan syntax check valid: `cargo check`.
-  - Pastikan seluruh pengujian unit lulus: `cargo test`.
+  - Pastikan seluruh pengujian unit dan integrasi lulus:
+    - Di host Linux native / CI: `cargo nextest run` lalu `cargo test --doc` (karena `nextest` tidak menjalankan doctest).
+    - Di lingkungan berbasis PRoot/Android (overhead `fork` proses tinggi): gunakan `cargo test` (multi-thread dalam satu proses, sudah dioptimalkan via `src/main.rs` -> crate `aina`, `build.rs` dev caching, dan profil test `-O2` untuk dependensi).
   - Pertahankan kebersihan repositori tanpa cache atau file build yang tidak terlacak.
 
 ---

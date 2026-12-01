@@ -20,9 +20,21 @@ pub const DEFAULT_CHANGELOG_URL: &str = "https://antigravity.google/docs/changel
 const HEALTH_CACHE_TTL_SECS: i64 = 6 * 3600;
 
 static HEALTH_CACHE: OnceLock<Mutex<Option<(i64, AgyCliHealthReport)>>> = OnceLock::new();
+static SHARED_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
 fn health_cache() -> &'static Mutex<Option<(i64, AgyCliHealthReport)>> {
     HEALTH_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// Reuse a single initialized TLS/HTTP client so repeated manifest and payload requests
+/// avoid reloading system CA certificates on every invocation.
+fn shared_http_client() -> &'static reqwest::Client {
+    SHARED_HTTP_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .user_agent("Aina-Agy-Updater/0.2.0")
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
 }
 
 /// Returns true unless the operator explicitly opted into background self-update.
@@ -126,12 +138,11 @@ impl AgyUpdater {
             base_url.trim_end_matches('/'),
             platform
         );
-        let client = reqwest::Client::builder()
+        let resp = shared_http_client()
+            .get(&manifest_url)
             .timeout(Duration::from_secs(10))
-            .user_agent("Aina-Agy-Updater/0.2.0")
-            .build()?;
-
-        let resp = client.get(&manifest_url).send().await?;
+            .send()
+            .await?;
         if !resp.status().is_success() {
             anyhow::bail!(
                 "Manifest endpoint {} returned HTTP {}",
@@ -159,12 +170,12 @@ impl AgyUpdater {
     }
 
     pub async fn fetch_changelog_excerpt() -> Option<String> {
-        let client = reqwest::Client::builder()
+        let resp = shared_http_client()
+            .get(DEFAULT_CHANGELOG_URL)
             .timeout(Duration::from_secs(8))
-            .user_agent("Aina-Agy-Updater/0.2.0")
-            .build()
+            .send()
+            .await
             .ok()?;
-        let resp = client.get(DEFAULT_CHANGELOG_URL).send().await.ok()?;
         if !resp.status().is_success() {
             return None;
         }
@@ -354,11 +365,11 @@ impl AgyUpdater {
             "Downloading Antigravity CLI {} from {}",
             manifest.version, manifest.url
         );
-        let client = reqwest::Client::builder()
+        let resp = shared_http_client()
+            .get(&manifest.url)
             .timeout(Duration::from_secs(300))
-            .user_agent("Aina-Agy-Updater/0.2.0")
-            .build()?;
-        let resp = client.get(&manifest.url).send().await?;
+            .send()
+            .await?;
         if !resp.status().is_success() {
             anyhow::bail!(
                 "Failed to download agy release payload ({}): HTTP {}",

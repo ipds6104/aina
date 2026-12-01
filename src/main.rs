@@ -1,6 +1,4 @@
-mod adapters;
-mod config;
-mod core;
+use aina::{adapters, config, core};
 
 use adapters::driven::{AntigravityCliAdapter, SqliteSessionStore, WhatsmeowHttpAdapter};
 use adapters::driving::{create_router, SchedulerRunner, WebhookServerState};

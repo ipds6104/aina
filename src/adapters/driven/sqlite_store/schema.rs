@@ -1,11 +1,21 @@
 use rusqlite::Connection;
 
 pub fn init_schema(conn: &Connection) -> anyhow::Result<()> {
-    // Resilience against power cuts & concurrent blue/green swaps: WAL + 15s busy timeout
+    // Resilience against power cuts & concurrent blue/green swaps in production: WAL + 15s busy timeout.
+    // In tests (`#[cfg(test)]`), disable fsync (`synchronous = OFF`) + memory temp store so temporary
+    // PRoot/disk test databases run fast while preserving WAL concurrency & exact SQL semantics.
+    #[cfg(not(test))]
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
-         PRAGMA busy_timeout = 15000;"
+         PRAGMA busy_timeout = 15000;",
+    )?;
+    #[cfg(test)]
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = OFF;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA busy_timeout = 15000;",
     )?;
 
     // Initialize tables
