@@ -5,7 +5,7 @@ use std::path::Path;
 
 pub fn handle_kb(args: &[String]) -> anyhow::Result<()> {
     if args.is_empty() {
-        eprintln!("Operasi kb belum ditentukan. Gunakan: status, plug, unplug, sync, lint, groom, schedule, search");
+        eprintln!("Operasi kb belum ditentukan. Gunakan: status, plug, unplug, probe, sync, lint, groom, schedule, search");
         std::process::exit(1);
     }
 
@@ -86,8 +86,15 @@ pub fn handle_kb(args: &[String]) -> anyhow::Result<()> {
                 idx += 1;
             }
             let status = KbPlugEngine::plug_kb(&runtime_ws, None, target, dest_override)?;
+            let probe = KbPlugEngine::probe_composition(&runtime_ws, Path::new(&status.effective_kb_dir));
             if is_json {
-                println!("{}", serde_json::to_string_pretty(&status)?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "status": status,
+                        "composition_probe": probe,
+                    }))?
+                );
             } else {
                 println!("Knowledge Base eksternal berhasil dipasang!\n");
                 println!("• Lokasi KB Aktif    : {}", status.effective_kb_dir);
@@ -102,6 +109,12 @@ pub fn handle_kb(args: &[String]) -> anyhow::Result<()> {
                         status.connected_skills.join(", ")
                     }
                 );
+                if !probe.findings.is_empty() {
+                    println!(
+                        "• Probe Komposisi    : {} peringatan (jalankan `aina kb probe` untuk detail)",
+                        probe.warnings_count
+                    );
+                }
                 if status.duplicate_workspace_kb {
                     println!(
                         "\nCATATAN: Folder `{}/knowledge` tetap dipertahankan secara aman. Mulai sekarang `aina kb` & agent memprioritaskan `{}`.",
@@ -229,6 +242,33 @@ pub fn handle_kb(args: &[String]) -> anyhow::Result<()> {
                         println!("{}. [{}] L{} (Bagian: {})", i + 1, r.relative_path, r.line_number, heading);
                         println!("   \"{}\"\n", r.snippet);
                     }
+                }
+            }
+            Ok(())
+        }
+        "probe" => {
+            let status = KbPlugEngine::get_status(&runtime_ws, None);
+            let report = KbPlugEngine::probe_composition(
+                &runtime_ws,
+                Path::new(&status.effective_kb_dir),
+            );
+            if is_json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("🔬 Composition Probe Lintas Skala (KB: {}):\n", status.effective_kb_dir);
+                println!(
+                    "• Status Komposisi : {}",
+                    if report.is_clean {
+                        "✅ BERSIH (siap komposisi)"
+                    } else {
+                        "⚠️ ADA PERINGATAN ADAPTASI"
+                    }
+                );
+                println!("• Skills Diperiksa : {}", report.skills_checked);
+                println!("• Jumlah Peringatan: {}\n", report.warnings_count);
+                for (i, f) in report.findings.iter().enumerate() {
+                    println!("{}. [{} | {} | {}] {}", i + 1, f.scale.to_uppercase(), f.severity, f.code, f.target);
+                    println!("   {}\n", f.message);
                 }
             }
             Ok(())

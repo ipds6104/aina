@@ -403,8 +403,7 @@ impl PersonaEngine {
         None
     }
 
-    /// Membaca ringkasan singkat seluruh custom skill yang terpasang di persistent volume (data/custom-skills).
-    pub fn load_custom_skills_summary(&self) -> Option<String> {
+    fn find_custom_skills_dir(&self) -> Option<PathBuf> {
         let ws_dir = self.workspace_dir.as_deref().unwrap_or("./workspaces/default");
         let mut candidates = vec![
             std::path::Path::new(ws_dir).join("data").join("custom-skills"),
@@ -417,8 +416,12 @@ impl PersonaEngine {
         if let Some(rel) = std::path::Path::new(ws_dir).join("../../data/custom-skills").canonicalize().ok() {
             candidates.push(rel);
         }
+        candidates.into_iter().find(|c| c.is_dir())
+    }
 
-        let dir = candidates.into_iter().find(|c| c.is_dir())?;
+    /// Membaca ringkasan singkat seluruh custom skill yang terpasang di persistent volume (data/custom-skills).
+    pub fn load_custom_skills_summary(&self) -> Option<String> {
+        let dir = self.find_custom_skills_dir()?;
         let entries = super::knowledge::KbPlugEngine::scan_skills_directory(&dir);
         if entries.is_empty() {
             None
@@ -429,6 +432,35 @@ impl PersonaEngine {
                 .collect();
             Some(lines.join("\n"))
         }
+    }
+
+    /// Menyusun representasi diri komposisional hidup (core tools + custom skills + KB skills terpasang).
+    pub fn build_live_manifest(&self) -> crate::core::domain::metacognition::AgentCapabilityManifest {
+        use crate::core::domain::metacognition::{AgentCapabilityManifest, SkillCapabilityInput};
+
+        let mut dynamic_skills = Vec::new();
+        if let Some(dir) = self.find_custom_skills_dir() {
+            for sk in super::knowledge::KbPlugEngine::scan_skills_directory(&dir) {
+                dynamic_skills.push(SkillCapabilityInput {
+                    name: sk.name,
+                    description: sk.description,
+                    source: "custom_skill".to_string(),
+                });
+            }
+        }
+
+        let kb_dir = self.effective_kb_dir();
+        for sk in super::knowledge::KbPlugEngine::scan_kb_skills(&kb_dir) {
+            if !dynamic_skills.iter().any(|existing| existing.name == sk.name) {
+                dynamic_skills.push(SkillCapabilityInput {
+                    name: sk.name,
+                    description: sk.description,
+                    source: "plugged_kb".to_string(),
+                });
+            }
+        }
+
+        AgentCapabilityManifest::default_manifest().with_skills(&dynamic_skills)
     }
 
     /// Builds prompt context for plugged Knowledge Base location, bundled KB skills, and domain guidelines.
@@ -952,7 +984,7 @@ impl PersonaEngine {
             knowledge_context = knowledge_context,
             custom_skills_context = custom_skills_context,
             platform_format_guidelines = platform_format_guidelines,
-            metacog_context = crate::core::domain::metacognition::AgentCapabilityManifest::default_manifest().to_prompt_context()
+            metacog_context = self.build_live_manifest().to_prompt_context()
         )
     }
 

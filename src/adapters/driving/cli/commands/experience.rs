@@ -182,7 +182,42 @@ pub async fn handle_experience(args: &[String]) -> anyhow::Result<()> {
                     })
                 );
             } else {
-                println!("✅ Pengalaman berhasil disimpan dengan ID: `{}`", exp_id);
+                println!("✅ Pengalaman berhasil disimpan/diperkuat dengan ID: `{}`", exp_id);
+            }
+            Ok(())
+        }
+        "distill" => {
+            let apply = args.iter().any(|a| a == "--apply");
+            let summary = store.distill_experiences(apply).await?;
+            if is_json {
+                println!("{}", serde_json::to_string_pretty(&summary)?);
+            } else {
+                println!("🧬 [AINA MDL EXPERIENCE DISTILLATION]");
+                println!(
+                    "• Total Aktif: {} | Klaster Refaktorisasi: {} ({} record) | Diterapkan: {}\n",
+                    summary.total_active_before,
+                    summary.clusters_found,
+                    summary.consolidated_records_count,
+                    if summary.applied { "YA" } else { "DRY-RUN (gunakan --apply)" }
+                );
+                if summary.clusters.is_empty() && summary.promotion_candidates.is_empty() {
+                    println!("Belum ada duplikasi/klaster serumpun yang perlu dikonsolidasikan.");
+                } else {
+                    for c in &summary.clusters {
+                        println!(
+                            "• Klaster [{}] ({} -> 1 abstraksi): {}",
+                            c.domain,
+                            c.source_ids.join(", "),
+                            c.synthesized_lesson
+                        );
+                    }
+                    for p in &summary.promotion_candidates {
+                        println!(
+                            "• Kandidat Promosi Skill [{}] (reuse={}x): {} -> {}",
+                            p.domain, p.reuse_count, p.cue, p.lesson
+                        );
+                    }
+                }
             }
             Ok(())
         }
@@ -221,7 +256,7 @@ SUBCOMMANDS:
                               Options:
                                 --json                  Format output JSON
 
-    add                       Tambah entri pengalaman baru
+    add                       Tambah entri pengalaman baru (auto-reinforce bila mirip)
                               Options:
                                 --cue <text>            Pemicu situasional / gejala error (Wajib)
                                 --lesson <text>         Pelajaran transferable / prosedur (Wajib)
@@ -229,6 +264,11 @@ SUBCOMMANDS:
                                 --domain <domain>       Kategori domain (default: general)
                                 --confidence <val>      Skor keyakinan 0.0 - 1.0 (default: 1.0)
                                 --task <task_id>        Task ID terkait (Opsional)
+                                --json                  Format output JSON
+
+    distill                   Analisis & konsolidasi klaster pengalaman MDL (fan-in/fan-out)
+                              Options:
+                                --apply                 Terapkan penggabungan ke database SQLite
                                 --json                  Format output JSON
 
 CONTOH:

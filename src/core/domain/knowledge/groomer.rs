@@ -125,17 +125,41 @@ impl CatalogGroomer {
             }
 
             if !experiences.is_empty() {
+                let raw_records: Vec<crate::core::domain::ExperienceRecord> =
+                    experiences.iter().map(|(_, r)| r.clone()).collect();
+                let distill = crate::core::domain::ExperienceConsolidator::analyze_distillation(&raw_records);
+
                 out.push_str("## 5. Perpustakaan Pengalaman & Pelajaran Teruji (Experience Library)\n\n");
-                out.push_str("> Pelajaran teknis yang dapat ditransfer (*transferable lessons*) dari tugas terdahulu (Format Harness²: Cue, Lesson, Evidence).\n\n");
-                out.push_str("| Domain | Pemicu (Cue) | Pelajaran (Lesson) | Kepercayaan | Berkas |\n");
-                out.push_str("|---|---|---|---|---|\n");
+                out.push_str("> Pelajaran teknis yang dapat ditransfer (*transferable lessons*) dari tugas terdahulu (Format Harness²: Cue, Lesson, Evidence, Reuse Fan-Out).\n\n");
+                out.push_str("| Domain | Pemicu (Cue) | Pelajaran (Lesson) | Reuse | Kepercayaan | Berkas |\n");
+                out.push_str("|---|---|---|---:|---:|---|\n");
                 for (fname, exp) in &experiences {
                     out.push_str(&format!(
-                        "| `{}` | {} | {} | `{:.2}` | [`{}`](knowledge/experiences/{}) |\n",
-                        exp.domain, exp.cue, exp.lesson, exp.confidence, fname, fname
+                        "| `{}` | {} | {} | `{}` | `{:.2}` | [`{}`](knowledge/experiences/{}) |\n",
+                        exp.domain, exp.cue, exp.lesson, exp.reuse_count, exp.confidence, fname, fname
                     ));
                 }
                 out.push('\n');
+
+                if !distill.promotion_candidates.is_empty() || !distill.clusters.is_empty() {
+                    out.push_str("### Kandidat Promosi Skill & Refaktorisasi MDL\n\n");
+                    for cand in &distill.promotion_candidates {
+                        out.push_str(&format!(
+                            "- **[Siap Naik Kelas -> Skill / Prosedur]** (`{}`, reuse={}x): {} -> {}\n",
+                            cand.domain, cand.reuse_count, cand.cue, cand.lesson
+                        ));
+                    }
+                    for cluster in &distill.clusters {
+                        out.push_str(&format!(
+                            "- **[Klaster Refaktorisasi `C > 0`]** (`{}`, {} berkas serumpun [{}]): {}\n",
+                            cluster.domain,
+                            cluster.source_ids.len(),
+                            cluster.source_ids.join(", "),
+                            cluster.synthesized_lesson
+                        ));
+                    }
+                    out.push('\n');
+                }
             }
         }
 

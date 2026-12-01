@@ -186,6 +186,15 @@ Hubungan antara sasaran mutu utama dan skenario pengujian dipetakan dalam pohon 
 
 ---
 
+### QS-17: Koherensi Harness Komposisional, Distilasi Pengalaman MDL, & Kalibrasi Chat Live
+- **Kategori Mutu**: #adaptability, #maintainability
+- **Kondisi Awal**: Repository KB eksternal dengan layout multi-root (`kegiatan/` + `knowledge/kegiatan/`) dan custom/KB skills terpasang; entri pengalaman serumpun tercatat berulang kali dalam domain yang sama; lalu lintas chat interaktif memicu permintaan sederhana hingga gabungan multi-tool.
+- **Pemicu**: `DocumentScanner::scan_activities`, `record_experience` + `distill_experiences`, `ContextPreparer::prepare`, `ProcessIncomingMessageUseCase::execute`, serta `aina kb probe` dijalankan.
+- **Respon Sistem**: Scanner mendeteksi layout depth-1 & depth-2 bebas duplikasi; `PersonaEngine::build_live_manifest` menyatukan skill dinamis; `record_experience` melakukan *reinforce* tanpa menggandakan baris (`C ~ 0`); `distill_experiences` mengompres klaster (`C > 0`); `AntiConfabGate` hanya aktif berdasar `TurnExecutionEvidence` audit aktual; `TaskTriageEngine` & `ProcessIncomingMessageUseCase` merekam serta menyelesaikan *Brier score* pada chat live; dan `probe_composition` menangkap tabrakan skill serta tautan `file:///`.
+- **Ukuran Keberhasilan**: 0 duplikasi baris pengalaman untuk pola tersubsumsi, 0 peringatan konfabulasi Story palsu pada chat umum, >=100% prediksi chat terselesaikan ke `metacognitive_predictions`, dan deteksi tabrakan skill terverifikasi di unit & integration tests (Fase 23-27 / `ADR-020`).
+
+---
+
 ## 10.3 Matriks Ringkasan Skenario Mutu
 
 | ID Skenario | Sasaran Mutu | Target Ukuran | Kondisi Terverifikasi Saat Ini |
@@ -206,3 +215,4 @@ Hubungan antara sasaran mutu utama dan skenario pengujian dipetakan dalam pohon 
 | **QS-14** | #security, #maintainability | 0% path traversal OAuth, 0 hardcoded secret di Git | Lulus (Terverifikasi di `oauth.rs`, `web/mod.rs`, & validasi Python Env-First) |
 | **QS-15** | #reliability, #security | 0% bleed kuota pool, maks 1x notice lalu silent drop | Lulus (Terverifikasi di `rate_limiter.rs`, `process_message/mod.rs`, & `web/mod.rs`) |
 | **QS-16** | #security | 100% blokir mutasi target ambien & 0% key di turn Guest | Lulus (Terverifikasi di `capability.rs`, `context_preparer.rs`, & `adapter.rs`) |
+| **QS-17** | #adaptability, #maintainability | Dedup pengalaman `C ~ 0`, manifest skill live, kalibrasi chat, probe komposisi | Lulus (Terverifikasi di `experience.rs`, `scanner.rs`, `task_triage.rs`, `plug.rs`, `context_preparer.rs`, & `process_message/mod.rs`) |

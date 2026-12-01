@@ -50,6 +50,14 @@ pub struct AgentCapabilityManifest {
     pub unsupported_domains: Vec<String>,
 }
 
+/// Deskriptor murni untuk menyuntikkan custom skill atau skill KB ke manifest komposisional hidup
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillCapabilityInput {
+    pub name: String,
+    pub description: String,
+    pub source: String, // e.g. "custom_skill" | "plugged_kb"
+}
+
 impl AgentCapabilityManifest {
     /// Membuat manifest kemampuan bawaan dan lingkungan live Aina
     pub fn default_manifest() -> Self {
@@ -254,20 +262,67 @@ impl AgentCapabilityManifest {
         }
     }
 
+    /// Mengomposisikan manifest hidup dari kontrak inti + daftar skill dinamis (custom skills & KB skills)
+    pub fn with_skills(&self, skills: &[SkillCapabilityInput]) -> Self {
+        let mut live = self.clone();
+        for sk in skills {
+            let name = sk.name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let mut tags = vec![sk.source.clone(), name.to_lowercase()];
+            for word in sk
+                .name
+                .split(|c: char| !c.is_alphanumeric())
+                .chain(sk.description.split(|c: char| !c.is_alphanumeric()))
+            {
+                let w = word.trim().to_lowercase();
+                if w.len() >= 3 && !tags.contains(&w) && tags.len() < 12 {
+                    tags.push(w);
+                }
+            }
+
+            live.tool_contracts.insert(
+                name.to_string(),
+                ToolContract {
+                    name: name.to_string(),
+                    description: sk.description.clone(),
+                    capability_tags: tags,
+                    resource_intensity: "variable".to_string(),
+                    timeout_seconds: 90,
+                    supports_multimodal: false,
+                    common_failure_modes: vec![
+                        "Belum membaca SKILL.md sebelum mengeksekusi alur skill terkait".to_string(),
+                    ],
+                    forbidden_patterns: vec![
+                        "DILARANG membocorkan token atau format tautan file:// lokal ke WhatsApp".to_string(),
+                    ],
+                },
+            );
+
+            let dom_tag = format!("skill:{}", name);
+            if !live.supported_domains.contains(&dom_tag) {
+                live.supported_domains.push(dom_tag);
+            }
+        }
+        live
+    }
+
     /// Menghasilkan representasi teks R ringkas untuk diinjeksikan ke context prompt
     pub fn to_prompt_context(&self) -> String {
-        let tools_list: Vec<String> = self
+        let mut tools_list: Vec<String> = self
             .tool_contracts
             .iter()
             .map(|(k, v)| format!("`{}` ({})", k, v.capability_tags.join(", ")))
             .collect();
+        tools_list.sort();
 
         format!(
             "🧠 [REPRESENTASI DIRI & BATASAN KAPABILITAS (METACONTEXT R)]:\n\
             • Identitas Engine: {} (Konteks: {} tokens, Multi-Modal Image: Ya, Video Gen: Tidak).\n\
             • Lingkungan: {} | Arsitektur: {} (Konteks: {}).\n\
             • Batas Memori & Keamanan: RAM aman <{}MB. Dilarang pemindaian luas tanpa batas (find /).\n\
-            • Tools Resmi Terverifikasi: {}.\n\
+            • Tools & Skills Terverifikasi ({}): {}.\n\
             • Domain yang Didukung: {}.\n\
             • Domain yang TIDAK Didukung: {} (Tolak secara elegan dan transparan jika diminta).\n\
             • Disiplin Epistemik: Jika terjadi diskrepansi antara observasi pengguna dan data sistem, DILARANG MENGARANG ALASAN (konfabulasi). Akui ketidaktahuan atau lakukan audit ground truth.",
@@ -277,9 +332,41 @@ impl AgentCapabilityManifest {
             self.environment.architecture,
             self.environment.container_context,
             self.environment.safe_ram_mb,
+            tools_list.len(),
             tools_list.join(", "),
             self.supported_domains.join(", "),
             self.unsupported_domains.join(", ")
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_live_manifest_composes_dynamic_skills() {
+        let base = AgentCapabilityManifest::default_manifest();
+        let base_count = base.tool_contracts.len();
+        let live = base.with_skills(&[
+            SkillCapabilityInput {
+                name: "invoice-extractor".to_string(),
+                description: "Extract billing PDF tables into structured JSON".to_string(),
+                source: "plugged_kb".to_string(),
+            },
+            SkillCapabilityInput {
+                name: "custom-notifier".to_string(),
+                description: "Send formatted digests".to_string(),
+                source: "custom_skill".to_string(),
+            },
+        ]);
+
+        assert_eq!(live.tool_contracts.len(), base_count + 2);
+        assert!(live.tool_contracts.contains_key("invoice-extractor"));
+        assert!(live.tool_contracts.contains_key("custom-notifier"));
+        assert!(live.supported_domains.contains(&"skill:invoice-extractor".to_string()));
+        let prompt = live.to_prompt_context();
+        assert!(prompt.contains("invoice-extractor"));
+        assert!(prompt.contains("plugged_kb"));
     }
 }

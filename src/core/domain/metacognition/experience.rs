@@ -1,8 +1,15 @@
-//! Experience Reflection domain module inspired by Google Research Harness².
+//! Experience Reflection domain module inspired by Google Research Harness²
+//! and Compositional Structure MDL Compression (arXiv:2610.20922v1).
 //!
-//! Stores and manages distilled, evidence-backed transferable lessons (`cue`, `lesson`, `evidence`, `confidence`).
+//! Stores and manages distilled, evidence-backed transferable lessons (`cue`, `lesson`, `evidence`, `confidence`),
+//! plus compositional reuse (`reuse_count` / fan-out) and library refactoring lineage (`composed_from` / fan-in).
 
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+fn default_reuse_count() -> u32 {
+    1
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ExperienceRecord {
@@ -14,6 +21,12 @@ pub struct ExperienceRecord {
     pub confidence: f64,
     pub task_id: Option<String>,
     pub created_at_epoch: i64,
+    #[serde(default = "default_reuse_count")]
+    pub reuse_count: u32,
+    #[serde(default)]
+    pub composed_from: Vec<String>,
+    #[serde(default)]
+    pub consolidated_into: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,7 +59,23 @@ impl ExperienceRecord {
             confidence: confidence.clamp(0.0, 1.0),
             task_id,
             created_at_epoch,
+            reuse_count: 1,
+            composed_from: Vec::new(),
+            consolidated_into: None,
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn with_composition(
+        mut self,
+        reuse_count: u32,
+        composed_from: Vec<String>,
+        consolidated_into: Option<String>,
+    ) -> Self {
+        self.reuse_count = reuse_count.max(1);
+        self.composed_from = composed_from;
+        self.consolidated_into = consolidated_into;
+        self
     }
 
     /// Emits Markdown adhering to Harness² EXPERIENCE.md format.
@@ -54,7 +83,12 @@ impl ExperienceRecord {
         let task_header = self.task_id.as_deref().unwrap_or(&self.id);
         let mut out = format!("# Experience — {}\n\n", task_header);
         out.push_str(&format!("- domain: `{}`\n", self.domain));
-        out.push_str(&format!("- id: `{}`\n\n", self.id));
+        out.push_str(&format!("- id: `{}`\n", self.id));
+        out.push_str(&format!("- reuse_count: `{}`\n", self.reuse_count));
+        if !self.composed_from.is_empty() {
+            out.push_str(&format!("- composed_from: `{}`\n", self.composed_from.join(", ")));
+        }
+        out.push('\n');
         out.push_str("## Transferable lesson\n");
         out.push_str(&format!("- **cue**: {}\n", self.cue.trim()));
         out.push_str(&format!("- **lesson**: {}\n", self.lesson.trim()));
@@ -71,6 +105,8 @@ impl ExperienceRecord {
         let mut confidence = 1.0;
         let mut domain = default_domain.to_string();
         let mut task_id = None;
+        let mut reuse_count: u32 = 1;
+        let mut composed_from = Vec::new();
 
         for line in content.lines() {
             let trimmed = line.trim();
@@ -82,6 +118,20 @@ impl ExperienceRecord {
             } else if let Some(rest) = trimmed.strip_prefix("- domain: `") {
                 if let Some(dom) = rest.strip_suffix('`') {
                     domain = dom.to_string();
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("- reuse_count: `") {
+                if let Some(val) = rest.strip_suffix('`') {
+                    if let Ok(r) = val.trim().parse::<u32>() {
+                        reuse_count = r.max(1);
+                    }
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("- composed_from: `") {
+                if let Some(val) = rest.strip_suffix('`') {
+                    composed_from = val
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
                 }
             } else if let Some(rest) = trimmed.strip_prefix("- **cue**:") {
                 cue = Some(rest.trim().to_string());
@@ -105,11 +155,286 @@ impl ExperienceRecord {
                 evidence: e,
                 confidence,
                 task_id,
-                created_at_epoch: chrono::Utc::now().timestamp(),
+                created_at_epoch: 0,
+                reuse_count,
+                composed_from,
+                consolidated_into: None,
             })
         } else {
             None
         }
+    }
+}
+
+/// Klaster pengalaman serumpun yang dapat direfaktor menjadi 1 primitif abstraksi bersama (C > 0).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DistillationCluster {
+    pub domain: String,
+    pub source_ids: Vec<String>,
+    pub shared_tokens: Vec<String>,
+    pub synthesized_cue: String,
+    pub synthesized_lesson: String,
+    pub merged_evidence: String,
+    pub combined_confidence: f64,
+    pub total_reuse_weight: u32,
+}
+
+/// Ringkasan hasil distilasi & identifikasi kandidat promosi skill dari Experience Library.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExperienceDistillSummary {
+    pub total_active_before: usize,
+    pub clusters_found: usize,
+    pub consolidated_records_count: usize,
+    pub applied: bool,
+    pub promotion_candidates: Vec<ExperienceRecord>,
+    pub clusters: Vec<DistillationCluster>,
+}
+
+/// Engine domain murni untuk kompresi pengalaman berbasis MDL (deduplikasi C ~ 0 & refaktorisasi klaster C > 0).
+pub struct ExperienceConsolidator;
+
+impl ExperienceConsolidator {
+    const STOPWORDS: &'static [&'static str] = &[
+        "yang", "dan", "atau", "untuk", "dari", "dengan", "pada", "dalam", "oleh", "adalah",
+        "akan", "sudah", "belum", "tidak", "bukan", "juga", "agar", "supaya", "kalau", "jika",
+        "bila", "saat", "ketika", "tolong", "mohon", "bantu", "coba", "aina", "bisa", "dapat",
+        "cara", "buat", "cek", "lihat", "ini", "itu", "sini", "situ", "saja", "aja", "dong",
+        "sih", "yaa", "mas", "bang", "mbak", "the", "and", "for", "with", "from", "that", "this",
+        "when", "then", "into", "only", "must", "use", "using", "not", "are", "was", "were",
+    ];
+
+    /// Mengekstrak token bermakna (non-stopword, panjang >= 3) dari teks.
+    pub fn significant_tokens(text: &str) -> BTreeSet<String> {
+        text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+            .map(|w| w.trim().to_lowercase())
+            .filter(|w| w.len() >= 3 && !Self::STOPWORDS.contains(&w.as_str()))
+            .collect()
+    }
+
+    pub fn jaccard_similarity(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f64 {
+        if a.is_empty() && b.is_empty() {
+            return 1.0;
+        }
+        if a.is_empty() || b.is_empty() {
+            return 0.0;
+        }
+        let inter = a.intersection(b).count();
+        let union = a.union(b).count() as f64;
+        let jaccard = (inter as f64) / union;
+        if inter >= 3 {
+            let min_len = a.len().min(b.len()) as f64;
+            let overlap = (inter as f64) / min_len;
+            jaccard.max(overlap)
+        } else {
+            jaccard
+        }
+    }
+
+    /// Mengukur kesamaan antara `NewExperienceRecord` dan record eksisting di domain yang sama.
+    /// Skor >= 0.55 menandakan `x_b` tersubsumsi oleh `x_a` (C ~ 0) sehingga cukup di-reinforce.
+    pub fn subsumption_similarity(new_rec: &NewExperienceRecord, existing: &ExperienceRecord) -> f64 {
+        let norm = |s: &str| {
+            s.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+        };
+        if norm(&new_rec.cue) == norm(&existing.cue) || norm(&new_rec.lesson) == norm(&existing.lesson) {
+            return 1.0;
+        }
+        let cue_sim = Self::jaccard_similarity(
+            &Self::significant_tokens(&new_rec.cue),
+            &Self::significant_tokens(&existing.cue),
+        );
+        let lesson_sim = Self::jaccard_similarity(
+            &Self::significant_tokens(&new_rec.lesson),
+            &Self::significant_tokens(&existing.lesson),
+        );
+        0.45 * cue_sim + 0.55 * lesson_sim
+    }
+
+    /// Mencari record aktif di domain sama yang mensubsumsi pengalaman baru.
+    pub fn find_subsuming_record<'a>(
+        new_rec: &NewExperienceRecord,
+        existing: &'a [ExperienceRecord],
+    ) -> Option<&'a ExperienceRecord> {
+        let target_domain = new_rec.domain.trim().to_lowercase();
+        let mut best: Option<(&ExperienceRecord, f64)> = None;
+        for rec in existing {
+            if rec.consolidated_into.is_some() {
+                continue;
+            }
+            if rec.domain.trim().to_lowercase() != target_domain {
+                continue;
+            }
+            let score = Self::subsumption_similarity(new_rec, rec);
+            if score >= 0.55 {
+                if best.map(|(_, b)| score > b).unwrap_or(true) {
+                    best = Some((rec, score));
+                }
+            }
+        }
+        best.map(|(r, _)| r)
+    }
+
+    /// Memeringkat record pengalaman relevan berdasarkan overlap token bermakna + `reuse_count` + `confidence`.
+    pub fn rank_relevant_records(
+        query: &str,
+        records: &[ExperienceRecord],
+        limit: usize,
+    ) -> Vec<ExperienceRecord> {
+        let q_tokens = Self::significant_tokens(query);
+        let mut scored: Vec<(f64, &ExperienceRecord)> = records
+            .iter()
+            .filter(|r| r.consolidated_into.is_none())
+            .filter_map(|r| {
+                let mut r_tokens = Self::significant_tokens(&r.cue);
+                r_tokens.extend(Self::significant_tokens(&r.lesson));
+                r_tokens.extend(Self::significant_tokens(&r.evidence));
+                let overlap = q_tokens.intersection(&r_tokens).count();
+                if overlap == 0 {
+                    return None;
+                }
+                let reuse_boost = 1.0 + (1.0 + r.reuse_count as f64).ln();
+                let score = (overlap as f64) * r.confidence.max(0.1) * reuse_boost;
+                Some((score, r))
+            })
+            .collect();
+
+        scored.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| b.1.created_at_epoch.cmp(&a.1.created_at_epoch))
+        });
+
+        scored.into_iter().take(limit).map(|(_, r)| r.clone()).collect()
+    }
+
+    /// Mengidentifikasi klaster pengalaman aktif yang berbagi struktur bersama sehingga layak direfaktor
+    /// menjadi satu primitif induksi komposisional (`composed_from`).
+    pub fn analyze_distillation(records: &[ExperienceRecord]) -> ExperienceDistillSummary {
+        let active: Vec<&ExperienceRecord> = records
+            .iter()
+            .filter(|r| r.consolidated_into.is_none())
+            .collect();
+
+        let mut by_domain: BTreeMap<String, Vec<&ExperienceRecord>> = BTreeMap::new();
+        for r in &active {
+            by_domain
+                .entry(r.domain.trim().to_lowercase())
+                .or_default()
+                .push(*r);
+        }
+
+        let mut clusters = Vec::new();
+        let mut consolidated_count = 0usize;
+
+        for (domain, items) in by_domain {
+            let mut visited = vec![false; items.len()];
+            for i in 0..items.len() {
+                if visited[i] {
+                    continue;
+                }
+                let mut group = vec![items[i]];
+                visited[i] = true;
+                let base_tokens = Self::record_tokens(items[i]);
+
+                for j in (i + 1)..items.len() {
+                    if visited[j] {
+                        continue;
+                    }
+                    let other_tokens = Self::record_tokens(items[j]);
+                    if base_tokens.intersection(&other_tokens).count() >= 3
+                        && Self::jaccard_similarity(&base_tokens, &other_tokens) >= 0.25
+                    {
+                        visited[j] = true;
+                        group.push(items[j]);
+                    }
+                }
+
+                if group.len() >= 2 {
+                    consolidated_count += group.len();
+                    let shared: Vec<String> = group
+                        .iter()
+                        .skip(1)
+                        .fold(Self::record_tokens(group[0]), |acc, rec| {
+                            acc.intersection(&Self::record_tokens(rec))
+                                .cloned()
+                                .collect()
+                        })
+                        .into_iter()
+                        .take(8)
+                        .collect();
+
+                    let source_ids: Vec<String> = group.iter().map(|r| r.id.clone()).collect();
+                    let total_reuse_weight: u32 = group.iter().map(|r| r.reuse_count.max(1)).sum();
+                    let combined_confidence = (group.iter().map(|r| r.confidence).sum::<f64>()
+                        / group.len() as f64)
+                        .min(1.0);
+
+                    let synthesized_cue = format!(
+                        "[Abstraksi {}] Pola berulang ({}): {}",
+                        domain,
+                        if shared.is_empty() {
+                            group[0].cue.clone()
+                        } else {
+                            shared.join(", ")
+                        },
+                        group[0].cue
+                    );
+
+                    let distinct_lessons: Vec<String> = group
+                        .iter()
+                        .map(|r| r.lesson.trim().to_string())
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect();
+                    let synthesized_lesson = distinct_lessons.join(" | ");
+
+                    let distinct_evidence: Vec<String> = group
+                        .iter()
+                        .map(|r| r.evidence.trim().to_string())
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect();
+                    let merged_evidence = distinct_evidence.join("; ");
+
+                    clusters.push(DistillationCluster {
+                        domain: group[0].domain.clone(),
+                        source_ids,
+                        shared_tokens: shared,
+                        synthesized_cue,
+                        synthesized_lesson,
+                        merged_evidence,
+                        combined_confidence,
+                        total_reuse_weight,
+                    });
+                }
+            }
+        }
+
+        let mut promotion_candidates: Vec<ExperienceRecord> = active
+            .iter()
+            .copied()
+            .filter(|r| r.reuse_count >= 2 || !r.composed_from.is_empty())
+            .cloned()
+            .collect();
+        promotion_candidates.sort_by(|a, b| b.reuse_count.cmp(&a.reuse_count));
+
+        ExperienceDistillSummary {
+            total_active_before: active.len(),
+            clusters_found: clusters.len(),
+            consolidated_records_count: consolidated_count,
+            applied: false,
+            promotion_candidates,
+            clusters,
+        }
+    }
+
+    fn record_tokens(rec: &ExperienceRecord) -> BTreeSet<String> {
+        let mut t = Self::significant_tokens(&rec.cue);
+        t.extend(Self::significant_tokens(&rec.lesson));
+        t
     }
 }
 
@@ -143,5 +468,53 @@ mod tests {
         assert_eq!(parsed.lesson, record.lesson);
         assert_eq!(parsed.evidence, record.evidence);
         assert!((parsed.confidence - 0.95).abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_experience_consolidator_subsumption_and_distillation() {
+        let rec1 = ExperienceRecord::new(
+            "exp_1",
+            "whatsapp",
+            "User mengirim link file lokal WhatsApp gagal dibaca",
+            "Jangan pernah kirim link file:// di WhatsApp, kirim attachment langsung",
+            "Audit chat #1",
+            0.92,
+            None,
+            100,
+        );
+        let rec2 = ExperienceRecord::new(
+            "exp_2",
+            "whatsapp",
+            "Balasan Excel memakai link file:// di WhatsApp tidak bisa dibuka penerima",
+            "Hindari link file:// pada chat WhatsApp, unggah berkas Excel langsung",
+            "Audit chat #2",
+            0.96,
+            None,
+            200,
+        );
+
+        let similar_new = NewExperienceRecord {
+            domain: "whatsapp".to_string(),
+            cue: "Link file:// lokal di balasan WhatsApp tidak bisa dibuka".to_string(),
+            lesson: "Jangan kirim link file:// di WhatsApp, kirim attachment berkas langsung".to_string(),
+            evidence: "Audit chat #3".to_string(),
+            confidence: Some(0.95),
+            task_id: None,
+        };
+
+        let existing = vec![rec1.clone(), rec2.clone()];
+        let subsumed = ExperienceConsolidator::find_subsuming_record(&similar_new, &existing);
+        assert!(subsumed.is_some());
+
+        let summary = ExperienceConsolidator::analyze_distillation(&existing);
+        assert_eq!(summary.clusters_found, 1);
+        assert_eq!(summary.clusters[0].source_ids.len(), 2);
+
+        let ranked = ExperienceConsolidator::rank_relevant_records(
+            "tolong kirimkan excel tanpa file lokal di whatsapp",
+            &[rec1.clone().with_composition(5, vec![], None), rec2],
+            2,
+        );
+        assert_eq!(ranked[0].id, "exp_1");
     }
 }

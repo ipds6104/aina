@@ -624,6 +624,16 @@ mod tests {
         async fn get_experience(&self, _id: &str) -> anyhow::Result<Option<crate::core::domain::ExperienceRecord>> { Ok(None) }
         async fn search_experiences(&self, _query: &str, _domain: Option<&str>, _limit: usize) -> anyhow::Result<Vec<crate::core::domain::ExperienceRecord>> { Ok(vec![]) }
         async fn list_experiences(&self, _domain: Option<&str>, _limit: usize) -> anyhow::Result<Vec<crate::core::domain::ExperienceRecord>> { Ok(vec![]) }
+        async fn distill_experiences(&self, apply: bool) -> anyhow::Result<crate::core::domain::ExperienceDistillSummary> {
+            Ok(crate::core::domain::ExperienceDistillSummary {
+                total_active_before: 0,
+                clusters_found: 0,
+                consolidated_records_count: 0,
+                applied: apply,
+                promotion_candidates: vec![],
+                clusters: vec![],
+            })
+        }
         async fn record_tool_execution(&self, _exec: &crate::core::domain::NewAgentToolExecution) -> anyhow::Result<crate::core::domain::AgentToolExecution> {
             Ok(crate::core::domain::AgentToolExecution {
                 id: 1,

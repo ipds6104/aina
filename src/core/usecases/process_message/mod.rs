@@ -448,7 +448,7 @@ impl ProcessIncomingMessageUseCase {
 
                 // 5. Prepare Cognitive Context (Profiling, Persona, Epistemic Gate, Task Triage)
                 let is_resumed = existing_conv_id.is_some();
-                let (prompt, capability) = match ContextPreparer::prepare(
+                let (prompt, capability, prediction) = match ContextPreparer::prepare(
                     &msg,
                     &self.persona_engine,
                     &self.session_store,
@@ -470,9 +470,13 @@ impl ProcessIncomingMessageUseCase {
                             .await?;
                         return Ok(());
                     }
-                    ContextPreparation::Ready { prompt, capability } => {
+                    ContextPreparation::Ready {
+                        prompt,
+                        capability,
+                        prediction,
+                    } => {
                         audit_tracker.attach_capability(&capability);
-                        (prompt, capability)
+                        (prompt, capability, prediction)
                     }
                 };
 
@@ -516,13 +520,28 @@ impl ProcessIncomingMessageUseCase {
                     quote_id.map(|s| s.to_string()),
                 );
 
-                // 7. Execute Antigravity agent CLI
+                // 7. Record ex-ante prediction, execute Antigravity agent CLI, then resolve Brier calibration
+                let pred_id_opt = if let Some(ref pred) = prediction {
+                    let _ = self.session_store.record_metacognitive_prediction(pred).await;
+                    Some(pred.prediction_id.clone())
+                } else {
+                    None
+                };
+                let exec_start = std::time::Instant::now();
+
                 let agent_res = match self
                     .agent_engine
                     .execute_with_capability(existing_conv_id.as_deref(), &prompt, Some(&capability))
                     .await
                 {
                     Ok(res) => {
+                        if let Some(ref pid) = pred_id_opt {
+                            let elapsed = exec_start.elapsed().as_secs_f64();
+                            let _ = self
+                                .session_store
+                                .resolve_metacognitive_prediction(pid, 1.0, elapsed, None)
+                                .await;
+                        }
                         heartbeat_guard.dismiss();
                         let _ = self
                             .session_store
@@ -539,6 +558,14 @@ impl ProcessIncomingMessageUseCase {
                         res
                     }
                     Err(e) => {
+                        if let Some(ref pid) = pred_id_opt {
+                            let elapsed = exec_start.elapsed().as_secs_f64();
+                            let err_str = e.to_string();
+                            let _ = self
+                                .session_store
+                                .resolve_metacognitive_prediction(pid, 0.0, elapsed, Some(&err_str))
+                                .await;
+                        }
                         heartbeat_guard.dismiss();
                         let _ = self
                             .session_store
@@ -1016,6 +1043,14 @@ mod tests {
             agent_calls.load(Ordering::SeqCst),
             13,
             "Admin DM must completely bypass rate limiting"
+        );
+
+        // Phase 26: Live chat traffic records AND resolves metacognitive predictions with Brier calibration
+        let stats = store.get_metacognitive_calibration_stats().await.unwrap();
+        assert!(
+            stats.resolved_predictions >= 13,
+            "Expected live chat turns to resolve metacognitive predictions, got {}",
+            stats.resolved_predictions
         );
 
         let _ = std::fs::remove_dir_all(&dir);

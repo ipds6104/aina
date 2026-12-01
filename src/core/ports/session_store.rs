@@ -434,6 +434,12 @@ pub trait SessionStorePort: Send + Sync {
         limit: usize,
     ) -> anyhow::Result<Vec<crate::core::domain::ExperienceRecord>>;
 
+    /// Runs MDL compositional distillation across active experience records.
+    async fn distill_experiences(
+        &self,
+        apply: bool,
+    ) -> anyhow::Result<crate::core::domain::ExperienceDistillSummary>;
+
     /// Records a tamper-evident, hash-chained tool execution (NIST AU-10 & ISO 42001).
     async fn record_tool_execution(
         &self,

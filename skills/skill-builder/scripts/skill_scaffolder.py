@@ -1107,6 +1107,17 @@ def cmd_probe(args):
                 if leak_detected:
                     all_passed = False
 
+                # Probe 5: Cross-Scale Harness Composition Hygiene (--with-harness or always as non-channel hazard check)
+                if getattr(args, "with_harness", False):
+                    has_file_uri = "file:///" in (res_pos.stdout + " " + (skill_md.read_text(encoding="utf-8") if skill_md.is_file() else ""))
+                    probes.append({
+                        "probe": f"WhatsApp Channel URI Hygiene ({s.name})",
+                        "passed": not has_file_uri,
+                        "contrast": "No raw file:/// links emitted" if not has_file_uri else "WARNING: Detected file:/// URI which is unreadable on WhatsApp mobile"
+                    })
+                    if has_file_uri:
+                        all_passed = False
+
             except Exception as e:
                 probes.append({
                     "probe": f"Execution Bounding Probe ({s.name})",
@@ -1114,6 +1125,19 @@ def cmd_probe(args):
                     "contrast": f"Exception: {e}"
                 })
                 all_passed = False
+
+    if getattr(args, "with_harness", False):
+        builtin_dir = PROJECT_ROOT / "skills" / skill_name
+        in_custom = (get_custom_skills_dir() / skill_name).is_dir()
+        collision = builtin_dir.is_dir() and in_custom and (skill_dir != builtin_dir)
+        probes.append({
+            "probe": "Harness Namespace Collision Check",
+            "passed": not collision,
+            "contrast": "Unique skill namespace across runtime harness"
+            if not collision else f"WARNING: `{skill_name}` collides with built-in skills/{skill_name}"
+        })
+        if collision:
+            all_passed = False
 
     report = {
         "status": "passed" if all_passed else "failed",
@@ -1289,6 +1313,7 @@ def main():
     # probe (Harness² Contrastive Probing Gate)
     p_probe = subparsers.add_parser("probe", help="Run contrastive probing verification gate (Harness² Paradigm)")
     p_probe.add_argument("name", help="Name of the custom skill to probe")
+    p_probe.add_argument("--with-harness", action="store_true", help="Also run cross-scale harness composition checks (namespace collision & WhatsApp URI hygiene)")
 
     # delete
     p_del = subparsers.add_parser("delete", help="Delete a custom skill from persistent storage")

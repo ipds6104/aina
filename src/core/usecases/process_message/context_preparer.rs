@@ -1,8 +1,11 @@
 //! Context preparation pipeline: profiling, persona engine, epistemic safeguards, and task triage.
 
 use crate::core::domain::capability::{Authority, PolicyAction, TurnCapability};
-use crate::core::domain::metacognition::{AgentCapabilityManifest, AntiConfabGate, TaskTriageEngine, TriageDecision};
-use crate::core::domain::{IncomingMessage, PersonaEngine};
+use crate::core::domain::metacognition::{
+    AntiConfabGate, ComplexityTier, ExperienceConsolidator, NewMetacognitivePrediction,
+    TaskTriageEngine, TriageDecision, TurnExecutionEvidence,
+};
+use crate::core::domain::{ActionAuditFilter, IncomingMessage, PersonaEngine};
 use crate::core::ports::{SessionStorePort, UserProfile};
 use std::sync::Arc;
 use tracing::{info, warn};
@@ -12,6 +15,8 @@ pub enum ContextPreparation {
         prompt: String,
         /// Short-lived proof of the verified sender authority for this turn.
         capability: TurnCapability,
+        /// Ex-ante metacognitive prediction for live Brier calibration in ProcessIncomingMessageUseCase.
+        prediction: Option<NewMetacognitivePrediction>,
     },
     HaltWithRejection {
         reject_message: String,
@@ -360,44 +365,71 @@ impl ContextPreparer {
             }
         }
 
-        // 6. On-Demand Experience Reflection Recall (Harness² Paradigm)
-        let words: Vec<&str> = msg.text
-            .split_whitespace()
-            .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
-            .filter(|w| w.len() >= 4)
-            .collect();
-
-        let mut recalled_experiences = Vec::new();
-        for word in words.iter().take(4) {
-            if let Ok(exps) = session_store.search_experiences(word, None, 2).await {
-                for exp in exps {
-                    if !recalled_experiences.iter().any(|e: &crate::core::domain::ExperienceRecord| e.id == exp.id) {
-                        recalled_experiences.push(exp);
+        // 6. On-Demand Compositional Experience Reflection Recall (Stopword-Filtered + Reuse-Weighted)
+        let active_exp_pool = session_store.list_experiences(None, 120).await.unwrap_or_default();
+        let recalled_experiences = if !active_exp_pool.is_empty() {
+            ExperienceConsolidator::rank_relevant_records(&msg.text, &active_exp_pool, 3)
+        } else {
+            let sig_tokens: Vec<String> = ExperienceConsolidator::significant_tokens(&msg.text)
+                .into_iter()
+                .take(4)
+                .collect();
+            let mut fallback = Vec::new();
+            for word in &sig_tokens {
+                if let Ok(exps) = session_store.search_experiences(word, None, 2).await {
+                    for exp in exps {
+                        if !fallback.iter().any(|e: &crate::core::domain::ExperienceRecord| e.id == exp.id) {
+                            fallback.push(exp);
+                        }
                     }
                 }
+                if fallback.len() >= 3 {
+                    break;
+                }
             }
-            if recalled_experiences.len() >= 3 {
-                break;
-            }
-        }
+            fallback
+        };
 
         if !recalled_experiences.is_empty() {
             prompt.push_str("\n\n---\n[PELAJARAN PENGALAMAN SEBELUMNYA (EXPERIENCE RECALL)]:\n");
             prompt.push_str("Berikut pengalaman dan pelajaran teknis teruji dari tugas serupa sebelumnya (Gunakan untuk memandu solusi agar tidak mengulang kesalahan):\n");
             for exp in recalled_experiences {
                 prompt.push_str(&format!(
-                    "• [Domain: {}] Pemicu: \"{}\"\n  -> Pelajaran: \"{}\"\n  -> Bukti: \"{}\" (Confidence: {:.2})\n",
-                    exp.domain, exp.cue, exp.lesson, exp.evidence, exp.confidence
+                    "• [Domain: {} | Reuse: {}x] Pemicu: \"{}\"\n  -> Pelajaran: \"{}\"\n  -> Bukti: \"{}\" (Confidence: {:.2})\n",
+                    exp.domain, exp.reuse_count, exp.cue, exp.lesson, exp.evidence, exp.confidence
                 ));
             }
             prompt.push_str("(Terapkan pelajaran di atas jika situasi saat ini relevan).\n");
         }
 
-        // 3. Epistemic Vigilance & Anti-Confabulation Gate
-        let resolution = AntiConfabGate::evaluate_discrepancy(
-            "WhatsApp Story media upload with caption field",
-            &msg.text,
-        );
+        // 3. Evidence-Driven Epistemic Vigilance & Anti-Confabulation Gate
+        let recent_audits = session_store
+            .query_action_audits(&ActionAuditFilter {
+                chat_jid: Some(msg.chat_jid.clone()),
+                limit: Some(4),
+                ..Default::default()
+            })
+            .await
+            .unwrap_or_default();
+        let mut evidence = TurnExecutionEvidence::default();
+        for aud in &recent_audits {
+            for t in &aud.tools_invoked {
+                evidence.recent_tools.push(t.clone());
+            }
+            if let Some(ref resp) = aud.response_text {
+                if !resp.trim().is_empty() {
+                    evidence
+                        .recent_response_snippets
+                        .push(resp.chars().take(240).collect());
+                }
+            }
+            if aud.status == "failed" {
+                if let Some(ref err) = aud.error_message {
+                    evidence.recent_failed_errors.push(err.clone());
+                }
+            }
+        }
+        let resolution = AntiConfabGate::evaluate_with_evidence(&evidence, &msg.text);
         if let Some(guardrail) = AntiConfabGate::format_epistemic_guardrail(&resolution) {
             prompt.push_str("\n\n---\n");
             prompt.push_str(&guardrail);
@@ -416,6 +448,7 @@ impl ContextPreparer {
             &persona_engine.bot_jid,
             msg.bot_lid.as_deref(),
         );
+        let now_epoch = chrono::Utc::now().timestamp();
         let capability = TurnCapability::mint(
             msg.sender.jid.clone(),
             authority,
@@ -425,14 +458,26 @@ impl ContextPreparer {
                 _ => "direct",
             },
             msg.id.clone(),
-            chrono::Utc::now().timestamp(),
+            now_epoch,
         )
         .with_explicit_targets(explicit_targets);
 
-        // 4. Task Triage for novel/held-out tasks
-        let manifest = AgentCapabilityManifest::default_manifest();
-        let triage = TaskTriageEngine::triage_task(&msg.text, &manifest);
-        match triage {
+        // 4. Manifest-Aware Compositional Task Triage & Dynamic Depth Prediction
+        let manifest = persona_engine.build_live_manifest();
+        let assessment = TaskTriageEngine::assess_compositional_depth(&msg.text, &manifest);
+        let prediction_id = format!("chat_{}_{}", msg.id, now_epoch);
+        let prediction = Some(NewMetacognitivePrediction {
+            prediction_id,
+            action_audit_id: None,
+            task_description: msg.text.chars().take(160).collect(),
+            domain_type: assessment.domain_type,
+            predicted_probability: assessment.predicted_probability,
+            complexity_tier: assessment.complexity_tier,
+            identified_risks: Vec::new(),
+            fallback_strategy: Some("Degrade gracefully or inspect tool exit status".to_string()),
+        });
+
+        match assessment.decision {
             TriageDecision::ElegantRejection {
                 reason,
                 missing_capabilities,
@@ -457,9 +502,31 @@ impl ContextPreparer {
                     "\n\n---\n[CATATAN TRIAGE KAPABILITAS]: Tugas ini melampaui kemampuan native ({}). Alihkan atau tawarkan alternatif elegan: {}.",
                     reason, suggested_alternative
                 ));
-                Ok(ContextPreparation::Ready { prompt, capability })
+                Ok(ContextPreparation::Ready {
+                    prompt,
+                    capability,
+                    prediction,
+                })
             }
-            _ => Ok(ContextPreparation::Ready { prompt, capability }),
+            TriageDecision::DirectExecution { .. } => {
+                if assessment.requires_stepwise_decomposition
+                    || matches!(
+                        assessment.complexity_tier,
+                        ComplexityTier::High | ComplexityTier::Critical
+                    )
+                {
+                    prompt.push_str(&format!(
+                        "\n\n---\n[PANDUAN KEDALAMAN KOMPOSISIONAL (DYNAMIC DEPTH - {:?})]: Permintaan ini menggabungkan beberapa kapabilitas ({}). Pecah menjadi sub-langkah terurut dan verifikasi keluaran tiap langkah sebelum menjawab pengguna.",
+                        assessment.complexity_tier,
+                        assessment.selected_capabilities.join(", ")
+                    ));
+                }
+                Ok(ContextPreparation::Ready {
+                    prompt,
+                    capability,
+                    prediction,
+                })
+            }
         }
     }
 }
@@ -1026,7 +1093,11 @@ mod tests {
             .await
             .unwrap();
         let (prompt1, cap1) = match prep1 {
-            ContextPreparation::Ready { prompt, capability } => (prompt, capability),
+            ContextPreparation::Ready {
+                prompt,
+                capability,
+                ..
+            } => (prompt, capability),
             _ => panic!("Expected Ready"),
         };
 
@@ -1136,6 +1207,95 @@ mod tests {
             )
             .allowed
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_phase24_25_compositional_recall_evidence_confab_and_dynamic_depth() {
+        let dir = std::env::temp_dir().join(format!("aina_test_comp_ctx_{}", rand::random::<u32>()));
+        let ws = dir.join("workspaces").join("default");
+        std::fs::create_dir_all(ws.join("knowledge")).unwrap();
+        let store: Arc<dyn SessionStorePort> = Arc::new(SqliteSessionStore::new(&dir.join("test.db")).unwrap());
+        let admin_jid = "628111000111@s.whatsapp.net";
+        let engine = PersonaEngine::new(
+            "Persona test".to_string(),
+            "Org test".to_string(),
+            admin_jid.to_string(),
+            "Asia/Jakarta".to_string(),
+            7,
+            "id-ID".to_string(),
+            "http://127.0.0.1:8080".to_string(),
+            "628000000000@s.whatsapp.net".to_string(),
+            Some(ws.to_string_lossy().to_string()),
+        );
+
+        let rec_id = store
+            .record_experience(&crate::core::domain::NewExperienceRecord {
+                domain: "whatsapp".to_string(),
+                cue: "Ekspor Excel laporan keuangan".to_string(),
+                lesson: "Kirim attachment file Excel langsung tanpa link file://".to_string(),
+                evidence: "Audit turn 1 sukses".to_string(),
+                confidence: Some(0.96),
+                task_id: None,
+            })
+            .await
+            .unwrap();
+        // Reinforce same pattern to boost reuse_count -> 2
+        let rec_id2 = store
+            .record_experience(&crate::core::domain::NewExperienceRecord {
+                domain: "whatsapp".to_string(),
+                cue: "Ekspor Excel laporan keuangan".to_string(),
+                lesson: "Kirim attachment file Excel langsung tanpa link file://".to_string(),
+                evidence: "Audit turn 2 sukses".to_string(),
+                confidence: Some(0.98),
+                task_id: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(rec_id, rec_id2);
+
+        // Prompt begins with stopwords, includes multi-tool cues, and asks about "caption" without story audit evidence
+        let msg = IncomingMessage {
+            id: "MSG_COMP_1".to_string(),
+            platform: Platform::WhatsApp,
+            session_role: SessionRole::PrimaryBot,
+            chat_jid: admin_jid.to_string(),
+            chat_type: ChatType::DirectMessage,
+            sender: Sender {
+                jid: admin_jid.to_string(),
+                name: Some("Admin".to_string()),
+            },
+            text: "Tolong dong bantu ekstrak tabel PDF keuangan lalu buat script Excel tanpa caption kosong".to_string(),
+            timestamp: 1_790_336_000,
+            is_from_me: false,
+            quoted_message: None,
+            mentioned_jids: vec![],
+            is_bot_mentioned: false,
+            bot_lid: None,
+            has_media: false,
+            media_type: None,
+            media_path: None,
+        };
+
+        let prep = ContextPreparer::prepare(&msg, &engine, &store, false).await.unwrap();
+        let (prompt, pred) = match prep {
+            ContextPreparation::Ready {
+                prompt,
+                prediction,
+                ..
+            } => (prompt, prediction.expect("Prediction metadata must be present")),
+            _ => panic!("Expected Ready"),
+        };
+
+        // 1. Experience recall found the high-reuse Excel lesson despite leading stopwords
+        assert!(prompt.contains("Reuse: 2x"));
+        assert!(prompt.contains("Kirim attachment file Excel langsung"));
+        // 2. AntiConfabGate did NOT emit false Story caption guardrail without Story execution evidence
+        assert!(!prompt.contains("Layar pengguna melaporkan caption tidak muncul"));
+        // 3. Dynamic depth guide emitted for High multi-tool composition
+        assert!(prompt.contains("PANDUAN KEDALAMAN KOMPOSISIONAL"));
+        assert_eq!(pred.complexity_tier, ComplexityTier::High);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

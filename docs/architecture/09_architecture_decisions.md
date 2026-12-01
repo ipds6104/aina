@@ -266,3 +266,25 @@ Bab ini mencatat keputusan-keputusan arsitektur penting (*Architecture Decision 
 - **Konsekuensi Positif**:
   Menghilangkan *head-of-line blocking* dan subproses yatim piatu pada scheduler, memangkas biaya token & latensi tugas skrip statis hingga >90%, serta menjamin 100% persistensi browser Patchright dan CLI custom skill lintas redeploy Coolify.
 - **Risiko yang Muncul**: RISK-19 (disiplin pemisahan perintah Admin pada `DirectCommand`, dimitigasi oleh gate fail-closed `only_admin_may_schedule_direct_command`)
+
+---
+
+### ADR-020: Compositional Harness, MDL Experience Distillation, Live Manifest, & Cross-Scale Probing (Fase 23-27)
+
+- **Status**: Diterima (*Accepted*)
+- **Konteks**:
+  Analisis struktural modul metakognitif dan Knowledge Base (`metacognition/`, `knowledge/`, `context_preparer.rs`, `process_message/mod.rs`, `skill_scaffolder.py`) menunjukkan lima kesenjangan koherensi terhadap prinsip komposisional (`arXiv:2610.20922v1`):
+  1. `AgentCapabilityManifest::default_manifest()` bersifat statis dan terpisah dari custom skills serta skill KB terpasang, sementara `DocumentScanner` melewatkan aktivitas depth-1 atau duplikasi lintas-root `kegiatan/`.
+  2. `record_experience` terus menumpuk entri duplikat/IID tanpa pelacakan *reuse* (`fan-out`) atau pengangkatan abstraksi (`fan-in`), dan recall hanya mengambil 4 kata pertama mentah tanpa filter stopword.
+  3. `ContextPreparer` memanggil `AntiConfabGate` dengan klaim hardcoded `"WhatsApp Story media upload..."`, dan `TaskTriageEngine::triage_task` mengabaikan parameter `_manifest`.
+  4. `PredictionEngine` hanya aktif pada cron `scheduled_tick`, tidak terhubung ke trafik chat utama (`process_message`).
+  5. `aina skill probe` maupun `aina kb plug` belum memvalidasi interaksi lintas-skala saat skill dan panduan KB digabung ke harness saluran WhatsApp.
+- **Keputusan**:
+  1. **Multi-Root Scanner & Live Compositional Manifest (Fase 23)**: Memperluas `DocumentScanner::scan_activities` untuk pola depth-1/depth-2 berdeduplikasi, dan memperkenalkan `SkillCapabilityInput` + `AgentCapabilityManifest::with_skills` serta `PersonaEngine::build_live_manifest()`.
+  2. **MDL Experience Consolidation & Recall (Fase 24)**: Menambahkan `reuse_count`, `composed_from`, `consolidated_into`, `ExperienceConsolidator` (domain murni tanpa crate tambahan), gerbang *reinforce-on-duplicate* di `sqlite_store/experience.rs`, subcommand `aina experience distill`, serta pemeringkatan recall bebas stopword.
+  3. **Evidence-Driven `AntiConfabGate` & Manifest-Aware Dynamic Triage (Fase 25)**: Menilai diskrepansi menggunakan `TurnExecutionEvidence` dari audit chat aktual (`query_action_audits`), serta menambahkan `TaskTriageEngine::assess_compositional_depth` untuk memandu dekomposisi berjenjang hanya saat tugas menggabungkan multi-kapabilitas.
+  4. **Live Metacognitive Prediction Loop (Fase 26)**: Mencatat prediksi pre-flight dan menyelesaikan Brier score (`1.0`/`0.0`) secara langsung di `ProcessIncomingMessageUseCase::execute`.
+  5. **Cross-Scale Composition Probe (Fase 27)**: Menambahkan `KbPlugEngine::probe_composition` + CLI `aina kb probe` serta flag `--with-harness` pada `skill_scaffolder.py probe` untuk mendeteksi tabrakan namespace skill, bahaya tautan `file:///`, dan celah katalog.
+- **Konsekuensi Positif**:
+  Menjaga domain tetap murni (`ADR-001`) dan netral instansi (`ADR-004`), menghentikan penumpukan pengalaman IID, mencegah peringatan anti-konfabulasi palsu, mengumpulkan kalibrasi Brier langsung dari chat produksi, dan mendeteksi friksi integrasi skill KB sebelum merusak alur pengguna.
+- **Risiko yang Muncul**: RISK-20

@@ -5,7 +5,10 @@ pub mod task_triage;
 pub mod experience;
 
 #[allow(unused_imports)]
-pub use capability_registry::{AgentCapabilityManifest, EnvironmentBoundaries, ModelProfile, ToolContract};
+pub use capability_registry::{
+    AgentCapabilityManifest, EnvironmentBoundaries, ModelProfile, SkillCapabilityInput,
+    ToolContract,
+};
 #[allow(unused_imports)]
 pub use prediction_engine::{
     calculate_brier_score, calculate_calibration_stats, ComplexityTier,
@@ -13,10 +16,13 @@ pub use prediction_engine::{
     NewMetacognitivePrediction, ReliabilityBucket, TaskDomainType,
 };
 #[allow(unused_imports)]
-pub use anti_confab_gate::{AntiConfabGate, AntiConfabResolution};
+pub use anti_confab_gate::{AntiConfabGate, AntiConfabResolution, TurnExecutionEvidence};
 #[allow(unused_imports)]
-pub use task_triage::{TaskTriageEngine, TriageDecision};
+pub use task_triage::{CompositionalTriageAssessment, TaskTriageEngine, TriageDecision};
 #[allow(unused_imports)]
-pub use experience::{ExperienceRecord, NewExperienceRecord};
+pub use experience::{
+    DistillationCluster, ExperienceConsolidator, ExperienceDistillSummary, ExperienceRecord,
+    NewExperienceRecord,
+};
 
 

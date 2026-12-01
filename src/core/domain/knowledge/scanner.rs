@@ -103,10 +103,98 @@ impl DocumentScanner {
         docs
     }
 
-    /// Scan activities across `knowledge/kegiatan/` and `knowledge/activities/`
+    fn resolve_doc_file(dir: &Path) -> Option<std::path::PathBuf> {
+        let readme = dir.join("README.md");
+        if readme.is_file() {
+            return Some(readme);
+        }
+        let index = dir.join("index.md");
+        if index.is_file() {
+            return Some(index);
+        }
+        None
+    }
+
+    fn parse_activity_doc(
+        ws: &Path,
+        doc_path: &Path,
+        slug: &str,
+        periode: &str,
+    ) -> Option<ActivityMetadata> {
+        let content = std::fs::read_to_string(doc_path).ok()?;
+        let (fm, _) = FrontmatterParser::parse(&content);
+        let rel_path = doc_path
+            .strip_prefix(ws)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| doc_path.to_string_lossy().to_string());
+
+        let act = if let Some(m) = fm {
+            let deadline_str = m
+                .get("deadline")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .or_else(|| {
+                    m.get("deadlines").and_then(|v| v.as_sequence()).and_then(|seq| {
+                        seq.first().and_then(|item| {
+                            item.get("tanggal")
+                                .or_else(|| item.get("date"))
+                                .or_else(|| item.get("deadline"))
+                                .and_then(|d| d.as_str())
+                                .map(String::from)
+                        })
+                    })
+                });
+
+            ActivityMetadata {
+                nama: m
+                    .get("nama")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(slug)
+                    .to_string(),
+                periode: m
+                    .get("periode")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(periode)
+                    .to_string(),
+                status: m
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("active")
+                    .to_string(),
+                pic: m
+                    .get("pic")
+                    .or_else(|| m.get("peran"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from),
+                deadline: deadline_str,
+                kategori: m
+                    .get("kategori")
+                    .and_then(|v| v.as_str())
+                    .map(String::from),
+                path: Some(rel_path),
+            }
+        } else {
+            ActivityMetadata {
+                nama: slug.replace('-', " "),
+                periode: periode.to_string(),
+                status: "active".to_string(),
+                pic: None,
+                deadline: None,
+                kategori: None,
+                path: Some(rel_path),
+            }
+        };
+
+        Some(act)
+    }
+
+    /// Scan activities across `knowledge/kegiatan/`, `knowledge/activities/`,
+    /// and root `kegiatan/`/`activities/`/`projects/` layouts (both depth-1 and depth-2),
+    /// deduplicating overlapping `(slug, periode)` entries while preserving primary `knowledge/` priority.
     pub fn scan_activities<P: AsRef<Path>>(workspace_dir: P) -> Vec<ActivityMetadata> {
         let ws = workspace_dir.as_ref();
         let mut activities = Vec::new();
+        let mut seen_keys = std::collections::HashSet::new();
 
         let base_dirs = [
             ws.join("knowledge").join("kegiatan"),
@@ -122,105 +210,67 @@ impl DocumentScanner {
             }
 
             if let Ok(entries) = std::fs::read_dir(&base) {
-                for entry1 in entries.flatten() {
-                    let p1 = entry1.path();
-                    if !p1.is_dir() || p1.file_name().unwrap().to_string_lossy().starts_with('.') {
+                let mut level1: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+                level1.sort();
+
+                for p1 in level1 {
+                    if !p1.is_dir()
+                        || p1
+                            .file_name()
+                            .map(|n| n.to_string_lossy().starts_with('.'))
+                            .unwrap_or(true)
+                    {
                         continue;
                     }
 
+                    let name1 = p1.file_name().unwrap().to_string_lossy().to_string();
+
+                    // Depth-1 layout: `<base>/<slug>/README.md|index.md`
+                    if let Some(doc_path) = Self::resolve_doc_file(&p1) {
+                        if let Some(act) = Self::parse_activity_doc(ws, &doc_path, &name1, "active") {
+                            let dedup_key = format!(
+                                "{}::{}",
+                                name1.to_lowercase(),
+                                act.periode.to_lowercase()
+                            );
+                            if seen_keys.insert(dedup_key) {
+                                activities.push(act);
+                            }
+                        }
+                    }
+
+                    // Depth-2 layout: `<base>/<slug>/<periode>/README.md|index.md`
                     if let Ok(sub_entries) = std::fs::read_dir(&p1) {
-                        for entry2 in sub_entries.flatten() {
-                            let p2 = entry2.path();
-                            if !p2.is_dir() || p2.file_name().unwrap().to_string_lossy().starts_with('.') {
+                        let mut level2: Vec<_> = sub_entries.flatten().map(|e| e.path()).collect();
+                        level2.sort();
+
+                        for p2 in level2 {
+                            if !p2.is_dir()
+                                || p2
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().starts_with('.'))
+                                    .unwrap_or(true)
+                            {
                                 continue;
                             }
 
-                            // Try finding README.md or index.md
-                            let doc_file = if p2.join("README.md").is_file() {
-                                Some(p2.join("README.md"))
-                            } else if p2.join("index.md").is_file() {
-                                Some(p2.join("index.md"))
-                            } else {
-                                None
-                            };
-
-                            if let Some(doc_path) = doc_file {
-                                let name1 = p1.file_name().unwrap().to_string_lossy().to_string();
+                            if let Some(doc_path) = Self::resolve_doc_file(&p2) {
                                 let name2 = p2.file_name().unwrap().to_string_lossy().to_string();
-
-                                // Detect which one is period vs slug
                                 let (periode, slug) = if Self::is_period(&name2) {
-                                    (name2, name1)
+                                    (name2, name1.clone())
                                 } else {
-                                    (name1, name2)
+                                    (name1.clone(), name2)
                                 };
 
-                                if let Ok(content) = std::fs::read_to_string(&doc_path) {
-                                    let (fm, _) = FrontmatterParser::parse(&content);
-                                    let rel_path = doc_path
-                                        .strip_prefix(ws)
-                                        .map(|p| p.to_string_lossy().to_string())
-                                        .unwrap_or_else(|_| doc_path.to_string_lossy().to_string());
-
-                                    let act = if let Some(m) = fm {
-                                        // Check single deadline or deadlines list
-                                        let deadline_str = m
-                                            .get("deadline")
-                                            .and_then(|v| v.as_str())
-                                            .map(String::from)
-                                            .or_else(|| {
-                                                m.get("deadlines").and_then(|v| v.as_sequence()).and_then(|seq| {
-                                                    seq.first().and_then(|item| {
-                                                        item.get("tanggal")
-                                                            .or_else(|| item.get("date"))
-                                                            .or_else(|| item.get("deadline"))
-                                                            .and_then(|d| d.as_str())
-                                                            .map(String::from)
-                                                    })
-                                                })
-                                            });
-
-                                        ActivityMetadata {
-                                            nama: m
-                                                .get("nama")
-                                                .and_then(|v| v.as_str())
-                                                .unwrap_or(&slug)
-                                                .to_string(),
-                                            periode: m
-                                                .get("periode")
-                                                .and_then(|v| v.as_str())
-                                                .unwrap_or(&periode)
-                                                .to_string(),
-                                            status: m
-                                                .get("status")
-                                                .and_then(|v| v.as_str())
-                                                .unwrap_or("active")
-                                                .to_string(),
-                                            pic: m
-                                                .get("pic")
-                                                .or_else(|| m.get("peran"))
-                                                .and_then(|v| v.as_str())
-                                                .map(String::from),
-                                            deadline: deadline_str,
-                                            kategori: m
-                                                .get("kategori")
-                                                .and_then(|v| v.as_str())
-                                                .map(String::from),
-                                            path: Some(rel_path),
-                                        }
-                                    } else {
-                                        ActivityMetadata {
-                                            nama: slug.replace('-', " "),
-                                            periode: periode.clone(),
-                                            status: "active".to_string(),
-                                            pic: None,
-                                            deadline: None,
-                                            kategori: None,
-                                            path: Some(rel_path),
-                                        }
-                                    };
-
-                                    activities.push(act);
+                                if let Some(act) = Self::parse_activity_doc(ws, &doc_path, &slug, &periode) {
+                                    let dedup_key = format!(
+                                        "{}::{}",
+                                        slug.to_lowercase(),
+                                        act.periode.to_lowercase()
+                                    );
+                                    if seen_keys.insert(dedup_key) {
+                                        activities.push(act);
+                                    }
                                 }
                             }
                         }
@@ -235,5 +285,55 @@ impl DocumentScanner {
                 .then_with(|| a.nama.cmp(&b.nama))
         });
         activities
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static SCANNER_COUNTER: AtomicUsize = AtomicUsize::new(1);
+
+    #[test]
+    fn test_scan_activities_multi_root_depth1_depth2_and_dedup() {
+        let id = SCANNER_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let root = std::env::temp_dir().join(format!("aina_scanner_phase23_{}", id));
+        let _ = std::fs::remove_dir_all(&root);
+
+        // Primary knowledge/kegiatan depth-2
+        let pri = root.join("knowledge").join("kegiatan").join("annual-audit").join("2026");
+        std::fs::create_dir_all(&pri).unwrap();
+        std::fs::write(
+            pri.join("README.md"),
+            "---\nnama: Audit Tahunan Primary\nperiode: 2026\nstatus: active\n---\nPrimary",
+        )
+        .unwrap();
+
+        // Duplicate in repo-root kegiatan/2026 should be deduplicated in favor of knowledge/kegiatan/
+        let dup = root.join("kegiatan").join("annual-audit").join("2026");
+        std::fs::create_dir_all(&dup).unwrap();
+        std::fs::write(
+            dup.join("README.md"),
+            "---\nnama: Audit Tahunan Duplikat\nperiode: 2026\nstatus: active\n---\nDup",
+        )
+        .unwrap();
+
+        // Unique depth-1 activity in repo-root kegiatan/
+        let d1 = root.join("kegiatan").join("team-runbook");
+        std::fs::create_dir_all(&d1).unwrap();
+        std::fs::write(
+            d1.join("README.md"),
+            "---\nnama: Team Runbook\nperiode: 2026-Q4\nstatus: active\n---\nDepth 1 doc",
+        )
+        .unwrap();
+
+        let scanned = DocumentScanner::scan_activities(&root);
+        assert_eq!(scanned.len(), 2);
+        let audit = scanned.iter().find(|a| a.periode == "2026").unwrap();
+        assert_eq!(audit.nama, "Audit Tahunan Primary");
+        assert!(scanned.iter().any(|a| a.nama == "Team Runbook"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

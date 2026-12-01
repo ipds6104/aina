@@ -40,6 +40,23 @@ pub struct KbPlugStatus {
     pub duplicate_workspace_kb: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompositionProbeFinding {
+    pub scale: String,    // "micro" | "meso" | "macro"
+    pub code: String,     // deterministic rule code
+    pub severity: String, // "WARN" | "INFO"
+    pub target: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompositionProbeReport {
+    pub is_clean: bool,
+    pub warnings_count: usize,
+    pub skills_checked: usize,
+    pub findings: Vec<CompositionProbeFinding>,
+}
+
 pub struct KbPlugEngine;
 
 impl KbPlugEngine {
@@ -534,6 +551,114 @@ impl KbPlugEngine {
             duplicate_workspace_kb,
         }
     }
+
+    /// Evaluates cross-scale composition compatibility (micro namespace, meso channel hygiene,
+    /// macro catalog coherence) when composing a plugged KB with the runtime harness.
+    pub fn probe_composition(workspace_dir: &Path, kb_dir: &Path) -> CompositionProbeReport {
+        let mut findings = Vec::new();
+        let kb_skills = Self::scan_kb_skills(kb_dir);
+        let skills_checked = kb_skills.len();
+
+        // 1. Micro scale: Namespace collisions against real non-symlink runtime skills
+        let ws_skills_dir = workspace_dir.join(".agents").join("skills");
+        for sk in &kb_skills {
+            let ws_target = ws_skills_dir.join(&sk.name);
+            let collides_core = ws_target
+                .symlink_metadata()
+                .map(|m| !m.file_type().is_symlink() && m.is_dir())
+                .unwrap_or(false);
+            if collides_core {
+                findings.push(CompositionProbeFinding {
+                    scale: "micro".to_string(),
+                    code: "SKILL_NAMESPACE_COLLISION".to_string(),
+                    severity: "WARN".to_string(),
+                    target: sk.name.clone(),
+                    message: format!(
+                        "Skill KB `{}` bertabrakan nama dengan direktori skill non-symlink di `{}`; skill lokal tetap diprioritaskan.",
+                        sk.name,
+                        ws_skills_dir.display()
+                    ),
+                });
+            }
+        }
+
+        // 2. Meso scale: Channel & portability hygiene across KB guidelines and KB SKILL.md
+        let mut doc_targets: Vec<(String, PathBuf)> = Vec::new();
+        for g in ["GEMINI.md", "AGENTS.md", "knowledge/guidelines.md", "guidelines.md"] {
+            let p = kb_dir.join(g);
+            if p.is_file() {
+                doc_targets.push((g.to_string(), p));
+            }
+        }
+        for sk in &kb_skills {
+            doc_targets.push((format!("skill:{}", sk.name), PathBuf::from(&sk.skill_md_path)));
+        }
+
+        for (label, path) in doc_targets {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                let lower = text.to_lowercase();
+                if lower.contains("file:///") {
+                    findings.push(CompositionProbeFinding {
+                        scale: "meso".to_string(),
+                        code: "WHATSAPP_FILE_URI_HAZARD".to_string(),
+                        severity: "WARN".to_string(),
+                        target: label.clone(),
+                        message: format!(
+                            "Dokumen `{}` menyebut `file:///`; saat dipakai dari WhatsApp wajib melalui adapter pengiriman media, bukan tautan lokal.",
+                            label
+                        ),
+                    });
+                }
+                if text.contains("/Users/") || text.contains("C:\\Users\\") {
+                    findings.push(CompositionProbeFinding {
+                        scale: "meso".to_string(),
+                        code: "LOCAL_HOST_PATH_COUPLING".to_string(),
+                        severity: "INFO".to_string(),
+                        target: label,
+                        message: "Mengandung path mesin workstation lokal; pertimbangkan path relatif repositori agar portabel di container.".to_string(),
+                    });
+                }
+            }
+        }
+
+        // 3. Macro scale: Unmerged workspace/knowledge & catalog indexing reachability
+        let is_plugged = Self::is_external_kb_plugged(workspace_dir, kb_dir);
+        let ws_kb = workspace_dir.join("knowledge");
+        if is_plugged
+            && ws_kb
+                .symlink_metadata()
+                .map(|m| !m.file_type().is_symlink() && m.is_dir())
+                .unwrap_or(false)
+        {
+            findings.push(CompositionProbeFinding {
+                scale: "macro".to_string(),
+                code: "DUPLICATE_WORKSPACE_KNOWLEDGE".to_string(),
+                severity: "WARN".to_string(),
+                target: ws_kb.to_string_lossy().to_string(),
+                message: "Folder `knowledge/` lokal workspace masih terpisah dari KB terpasang; pertimbangkan konsolidasi atau symlink agar catatan tidak terpecah.".to_string(),
+            });
+        }
+
+        let has_content_dir = kb_dir.join("knowledge").is_dir() || kb_dir.join("kegiatan").is_dir();
+        let has_index = kb_dir.join("knowledge").join("index.md").is_file() || kb_dir.join("README.md").is_file();
+        if has_content_dir && !has_index {
+            findings.push(CompositionProbeFinding {
+                scale: "macro".to_string(),
+                code: "CATALOG_INDEX_MISSING".to_string(),
+                severity: "WARN".to_string(),
+                target: kb_dir.to_string_lossy().to_string(),
+                message: "Katalog `index.md` / `README.md` belum tersedia; jalankan `aina kb groom`.".to_string(),
+            });
+        }
+
+        let warnings_count = findings.iter().filter(|f| f.severity == "WARN").count();
+        CompositionProbeReport {
+            is_clean: warnings_count == 0,
+            warnings_count,
+            skills_checked,
+            findings,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -591,6 +716,12 @@ mod tests {
 
         let resolved = KbPlugEngine::resolve_effective_kb_dir(&ws, Some(&data_dir));
         assert_eq!(resolved, fs::canonicalize(&ext_kb).unwrap());
+
+        // Phase 27 Composition Probe should detect core-skill collision + duplicate workspace knowledge
+        let probe = KbPlugEngine::probe_composition(&ws, &resolved);
+        assert!(!probe.is_clean);
+        assert!(probe.findings.iter().any(|f| f.code == "SKILL_NAMESPACE_COLLISION" && f.target == "core-skill"));
+        assert!(probe.findings.iter().any(|f| f.code == "DUPLICATE_WORKSPACE_KNOWLEDGE"));
 
         let unlinked = KbPlugEngine::unplug_kb(&ws, Some(&data_dir)).unwrap();
         assert_eq!(unlinked, 1);

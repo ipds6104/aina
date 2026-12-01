@@ -383,10 +383,39 @@ pub fn init_schema(conn: &Connection) -> anyhow::Result<()> {
             evidence TEXT NOT NULL,
             confidence REAL NOT NULL DEFAULT 1.0,
             task_id TEXT,
-            created_at_epoch INTEGER NOT NULL
+            created_at_epoch INTEGER NOT NULL,
+            reuse_count INTEGER NOT NULL DEFAULT 1,
+            composed_from_json TEXT NOT NULL DEFAULT '[]',
+            consolidated_into TEXT
         )",
         [],
     )?;
+
+    {
+        let mut stmt = conn.prepare("PRAGMA table_info(experience_records)")?;
+        let existing_cols: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .collect();
+        if !existing_cols.iter().any(|c| c == "reuse_count") {
+            conn.execute(
+                "ALTER TABLE experience_records ADD COLUMN reuse_count INTEGER NOT NULL DEFAULT 1",
+                [],
+            )?;
+        }
+        if !existing_cols.iter().any(|c| c == "composed_from_json") {
+            conn.execute(
+                "ALTER TABLE experience_records ADD COLUMN composed_from_json TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+        }
+        if !existing_cols.iter().any(|c| c == "consolidated_into") {
+            conn.execute(
+                "ALTER TABLE experience_records ADD COLUMN consolidated_into TEXT",
+                [],
+            )?;
+        }
+    }
 
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_experience_domain 

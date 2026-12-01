@@ -485,6 +485,14 @@ impl SessionStorePort for SqliteSessionStore {
         experience::list_experiences(&conn, domain, limit)
     }
 
+    async fn distill_experiences(
+        &self,
+        apply: bool,
+    ) -> anyhow::Result<crate::core::domain::ExperienceDistillSummary> {
+        let conn = self.conn.lock().await;
+        experience::distill_experiences(&conn, apply)
+    }
+
     async fn record_tool_execution(
         &self,
         exec: &crate::core::domain::NewAgentToolExecution,
@@ -806,6 +814,37 @@ mod tests {
 
         let other_domain_list = store.list_experiences(Some("survey_data"), 10).await.unwrap();
         assert_eq!(other_domain_list.len(), 0);
+
+        // Phase 24 MDL Subsumption & Reinforce: recording an equivalent lesson increments reuse_count without duplicating row
+        let dup_exp = crate::core::domain::NewExperienceRecord {
+            domain: "coding_agent".to_string(),
+            cue: "Ketika pengguna meminta render 3D Blender di PRoot ARM64".to_string(),
+            lesson: "Jangan panggil binary blender langsung; buatkan script Python atau gunakan generate_image".to_string(),
+            evidence: "Re-verified on chat turn #2".to_string(),
+            confidence: Some(0.99),
+            task_id: Some("task_3d_02".to_string()),
+        };
+        let dup_id = store.record_experience(&dup_exp).await.unwrap();
+        assert_eq!(dup_id, exp_id);
+        let reinforced = store.get_experience(&exp_id).await.unwrap().unwrap();
+        assert_eq!(reinforced.reuse_count, 2);
+        assert!(reinforced.evidence.contains("Re-verified on chat turn #2"));
+
+        // Phase 24 Distillation clustering: distinct yet related record creates 2nd row (subsumption < 0.55),
+        // then distill_experiences clusters both into 1 lifted parent record (C > 0)
+        let rel_exp = crate::core::domain::NewExperienceRecord {
+            domain: "coding_agent".to_string(),
+            cue: "Eksekusi beban tinggi grafis PRoot ARM64 melebihi batas memori".to_string(),
+            lesson: "Batasi konsumsi RAM saat jalankan script Python di container ARM64 agar tidak out-of-memory".to_string(),
+            evidence: "OOM trace #2 pada container".to_string(),
+            confidence: Some(0.94),
+            task_id: None,
+        };
+        let rel_id = store.record_experience(&rel_exp).await.unwrap();
+        assert_ne!(rel_id, exp_id);
+        let distill = store.distill_experiences(true).await.unwrap();
+        assert!(distill.applied);
+        assert!(distill.clusters_found >= 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

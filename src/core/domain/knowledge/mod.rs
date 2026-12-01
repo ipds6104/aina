@@ -8,7 +8,11 @@ pub mod searcher;
 pub use groomer::CatalogGroomer;
 pub use linter::KnowledgeLinter;
 pub use parser::FrontmatterParser;
-pub use plug::{KbMountState, KbPlugEngine, KbPlugStatus, KbSkillEntry};
+#[allow(unused_imports)]
+pub use plug::{
+    CompositionProbeFinding, CompositionProbeReport, KbMountState, KbPlugEngine, KbPlugStatus,
+    KbSkillEntry,
+};
 pub use scanner::DocumentScanner;
 pub use searcher::{DocumentSearcher, KnowledgeSearchReport};
 pub use super::workspace::{GhDeviceSession, GhPollStatus, SyncResult, WorkspaceEngine, WorkspaceInfo};
