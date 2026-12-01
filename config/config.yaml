@@ -17,7 +17,7 @@ whatsmeow:
 
 agent:
   binary_path: "agy"
-  model: "gemini-4-hydrogen-medium"
+  model: "cli-default"
   workspace_dir: "./workspaces/default"
   timeout_seconds: 0 # 0 = unlimited execution time (runs as long as needed)
   persona_file: "config/persona.md"

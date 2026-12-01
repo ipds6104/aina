@@ -255,7 +255,7 @@ aina workspace gh-create knowledge-base-tim
    # WHATSMEOW_COMPANION_NAME=Owner (Personal)
    # WHATSMEOW_COMPANION_SESSION_ID=companion
 
-   AGENT_MODEL=gemini-4-hydrogen-medium
+   AGENT_MODEL=cli-default
    AGENT_WORKSPACE=/app/workspaces/default
    DATABASE_PATH=/app/data/aina.db
    ```
@@ -466,7 +466,8 @@ Aina mengutamakan efisiensi dan kecepatan respons dengan memprioritaskan keluarg
 
 | Model | Karakteristik | Estimasi Latensi | Penggunaan Terbaik |
 | :--- | :--- | :--- | :--- |
-| **`gemini-4-hydrogen-medium`** | **Default / Rekomendasi** | **5 - 15 detik** | Cepat, seimbang, pemikiran mendalam, bebas timeout. |
+| **`cli-default`** | **Default Bawaan** | **Sesuai Server** | Memanggil `agy` tanpa `--model` agar selalu mengikuti default server terbaru (anti-break saat pembaruan model). |
+| **`gemini-4-hydrogen-medium`** | Cepat & Seimbang | 5 - 15 detik | Cepat, seimbang, hemat kuota, cocok untuk respons rutin. |
 | **`gemini-4-hydrogen-high`** | Penalaran Tinggi | 15 - 35 detik | Arsitektur kompleks, refaktor besar, analisis data rumit. |
 | **`gemini-4-hydrogen-xhigh`** | Penalaran Ekstra Tinggi | 25 - 60 detik | Masalah tersulit atau riset mendalam. |
 | **`gemini-4-hydrogen-low`** | Respons Kilat | < 5 detik | Sapaan santai, konfirmasi cepat, obrolan kasual. |
@@ -904,7 +905,7 @@ Aina didesain dengan prinsip **Privacy-First & Zero Leakage** untuk lingkungan k
 | `WHATSMEOW_SEND_ENDPOINT` | `/api/v1/messages/send-text` | Endpoint kirim pesan teks Whatsmeow (fallback: `/send/message`) |
 | `WHATSMEOW_PRESENCE_ENDPOINT` | `/send/presence` | Endpoint penanda *typing presence* Whatsmeow |
 | `AGENT_BINARY_PATH` | `agy` | Lokasi biner Antigravity CLI (otomatis mendeteksi PATH) |
-| `AGENT_MODEL` | `gemini-4-hydrogen-medium` | Model AI default bawaan (`auto` untuk pemilihan otomatis via `agy models`) |
+| `AGENT_MODEL` | `cli-default` | Mode model AI (`cli-default` memakai default server `agy` tanpa `--model`; bisa diisi ID model spesifik atau `auto`) |
 | `AGENT_WORKSPACE` | `./workspaces/default` | Direktori kerja aktif bawaan agen (`/app/workspaces/default` di container) |
 | `AGENT_TIMEOUT_SECONDS` | `300` | Batas waktu timeout eksekusi agent dalam detik |
 | `DATABASE_PATH` | `data/aina.db` | Path berkas SQLite database (`/app/data/aina.db` di container) |

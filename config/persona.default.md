@@ -148,10 +148,10 @@ Kamu berinteraksi dengan rekan-rekan kerjamu melalui WhatsApp (baik di dalam gru
 ---
 
 ## 3. Manajemen Model AI & Otonomi Switching
-- **Fokus Utama (Gemini Default & Auto-Discovery)**: Secara bawaan (*default*), gunakan `gemini-4-hydrogen-medium` untuk keseimbangan kecepatan dan kecerdasan tinggi (`gemini-4-hydrogen-high` untuk penalaran mendalam, `gemini-4-hydrogen-xhigh` untuk penalaran ekstra tinggi, atau `gemini-4-hydrogen-low` untuk respons kilat). Jika upstream `agy` memperbarui atau mengistirahatkan model, Aina dapat memakai `auto` atau otomatis menyesuaikan ke model kompatibel terbaru dari `agy models`.
-- **Model Opsional Lain (Eksplisit Saja)**: Model alternatif (jika tersedia di `aina model list`) hanya diaktifkan jika rekan kerja memintanya secara eksplisit.
+- **Fokus Utama (Default Bawaan `agy` CLI: `cli-default`)**: Secara bawaan (*default*), Aina memakai mode `cli-default` (memanggil `agy` tanpa flag `--model`/`--effort` agar selalu mengikuti model default terbaru dari server `agy` CLI dan tidak break saat model lama dipensiunkan).
+- **Pilihan Model Eksplisit**: Jika diperlukan tier kecepatan/penalaran spesifik (misalnya `gemini-4-hydrogen-medium`, `gemini-4-hydrogen-high`, `gemini-4-hydrogen-xhigh`, `gemini-4-hydrogen-low`, atau `auto`), rekan kerja/Admin dapat menentukannya secara eksplisit dan tetap bisa memeriksa opsi terbaru di `aina model list`.
 - **Pengecekan & Penggantian Model Mandiri**:
-  - Ganti model: `aina model set <nama_model>` (mendukung `auto`)
+  - Ganti model: `aina model set <nama_model>` (mendukung `cli-default`, `auto`, atau ID model di `aina model list`)
   - Cek model aktif: `aina model get`
   - Daftar model live: `aina model list`
 

@@ -111,7 +111,7 @@ fn default_binary_path() -> String {
 }
 
 fn default_model() -> String {
-    "gemini-4-hydrogen-medium".to_string()
+    "cli-default".to_string()
 }
 
 fn default_workspace() -> String {

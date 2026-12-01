@@ -19,7 +19,7 @@ use super::account_pool::{
 use super::models::{
     effort_tier_for_model, fetch_models_from_agy_cli_with_binary, is_effort_unsupported_error,
     is_unsupported_model_error, resolve_model_name, select_compatible_model, AUTO_MODEL_ALIAS,
-    DEFAULT_MODEL, ModelSource,
+    CLI_DEFAULT_MODEL, DEFAULT_MODEL, ModelSource,
 };
 use super::oauth;
 use super::sanitizer::sanitize_agent_response;
@@ -215,9 +215,12 @@ impl AntigravityCliAdapter {
             let discovery =
                 fetch_models_from_agy_cli_with_binary(&bin_path.to_string_lossy()).await;
             if discovery.source == ModelSource::Dynamic {
-                if let Some(replacement) =
-                    select_compatible_model(&discovery.models, active_model)
-                {
+                let target_hint = if active_model.eq_ignore_ascii_case(CLI_DEFAULT_MODEL) {
+                    AUTO_MODEL_ALIAS
+                } else {
+                    active_model.as_str()
+                };
+                if let Some(replacement) = select_compatible_model(&discovery.models, target_hint) {
                     if !replacement.eq_ignore_ascii_case(active_model) {
                         warn!(
                             "Active model '{}' rejected by AGY CLI; auto-switching to compatible live model '{}'",
@@ -245,7 +248,7 @@ impl AntigravityCliAdapter {
             return true;
         }
 
-        if !state.omit_model_flag_used {
+        if !state.omit_model_flag_used && !active_model.eq_ignore_ascii_case(CLI_DEFAULT_MODEL) {
             state.omit_model_flag_used = true;
             state.omit_model_flag = true;
             state.skip_effort = true;
@@ -321,7 +324,10 @@ impl AntigravityCliAdapter {
                 }
             }
 
-            let effort_tier = if recovery.skip_effort || recovery.omit_model_flag {
+            let use_cli_default =
+                recovery.omit_model_flag || active_model.eq_ignore_ascii_case(CLI_DEFAULT_MODEL);
+
+            let effort_tier = if recovery.skip_effort || use_cli_default {
                 None
             } else {
                 effort_tier_for_model(&active_model)
@@ -340,7 +346,7 @@ impl AntigravityCliAdapter {
             cmd.arg("--output-format").arg("json");
             cmd.arg("--print-timeout").arg(&print_timeout_str);
             cmd.arg("--dangerously-skip-permissions");
-            if !recovery.omit_model_flag {
+            if !use_cli_default {
                 cmd.arg("--model").arg(&active_model);
             }
             if let Some(eff) = effort_tier {
@@ -695,12 +701,15 @@ impl AgentEnginePort for AntigravityCliAdapter {
     }
 
     async fn reconcile_model_with_cli(&self) -> Option<(String, String)> {
+        let current = self.model.read().await.clone();
+        if current.eq_ignore_ascii_case(CLI_DEFAULT_MODEL) {
+            return None;
+        }
         let bin = self.resolve_binary();
         let discovery = fetch_models_from_agy_cli_with_binary(&bin.to_string_lossy()).await;
         if discovery.source != ModelSource::Dynamic {
             return None;
         }
-        let current = self.model.read().await.clone();
         let chosen = select_compatible_model(&discovery.models, &current)?;
         if chosen.eq_ignore_ascii_case(&current) {
             return None;
@@ -1050,6 +1059,54 @@ printf '{"conversation_id":"omit_1","status":"SUCCESS","response":"USED_DEFAULT"
 
         let res = adapter.execute(None, "hello").await.unwrap();
         assert_eq!(res.response_text, "USED_DEFAULT");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_cli_default_mode_omits_model_and_effort_flags() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("aina_cli_default_test_{}", rand::random::<u32>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script_path = dir.join("fake_agy_cli_default.sh");
+        let script = r#"#!/bin/sh
+if [ "$1" = "models" ]; then
+  printf 'gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n'
+  exit 0
+fi
+for arg in "$@"; do
+  if [ "$arg" = "--model" ] || [ "$arg" = "--effort" ]; then
+    echo "error: unexpected flag $arg in cli-default mode" >&2
+    exit 1
+  fi
+done
+printf '{"conversation_id":"cli_def_1","status":"SUCCESS","response":"CLI_DEFAULT_OK"}\n'
+"#;
+        std::fs::write(&script_path, script).unwrap();
+        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let pool = vec![AccountToken::new(
+            1,
+            "Test-Account".to_string(),
+            Some("test@example.com".to_string()),
+            "tok1".to_string(),
+        )];
+        let adapter = AntigravityCliAdapter::with_pool_manager(
+            &script_path,
+            "cli-default",
+            &dir,
+            15,
+            "http://127.0.0.1:8080",
+            "secret",
+            Arc::new(TokenPoolManager::with_pool(pool)),
+        );
+
+        assert!(adapter.reconcile_model_with_cli().await.is_none());
+        let res = adapter.execute(None, "hello").await.unwrap();
+        assert_eq!(res.response_text, "CLI_DEFAULT_OK");
+        let catalog = adapter.list_models().await;
+        assert_eq!(catalog.models.first().map(|m| m.id.as_str()), Some("cli-default"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

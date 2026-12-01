@@ -9,8 +9,10 @@
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
-/// Default balanced model when live discovery is unavailable or matches directly.
+/// Default balanced concrete model when Tier-1/auto discovery resolves a Gemini medium model.
 pub const DEFAULT_MODEL: &str = "gemini-4-hydrogen-medium";
+/// Sentinel model value that delegates model selection completely to `agy` CLI (omits `--model`/`--effort`).
+pub const CLI_DEFAULT_MODEL: &str = "cli-default";
 /// Sentinel model value that delegates selection to live `agy models` discovery.
 pub const AUTO_MODEL_ALIAS: &str = "auto";
 
@@ -369,7 +371,7 @@ impl From<DynamicModelDiscovery> for crate::core::ports::ModelCatalog {
             ModelSource::Dynamic => "dynamic",
             ModelSource::StaticFallback => "static_fallback",
         };
-        let models = d
+        let mut models: Vec<crate::core::ports::ModelInfo> = d
             .models
             .into_iter()
             .map(|e| crate::core::ports::ModelInfo {
@@ -378,6 +380,19 @@ impl From<DynamicModelDiscovery> for crate::core::ports::ModelCatalog {
                 category: e.category,
             })
             .collect();
+        if !models
+            .iter()
+            .any(|m| m.id.eq_ignore_ascii_case(CLI_DEFAULT_MODEL))
+        {
+            models.insert(
+                0,
+                crate::core::ports::ModelInfo {
+                    id: CLI_DEFAULT_MODEL.to_string(),
+                    name: "Default Bawaan AGY CLI (Tanpa Flag --model, Anti-Break)".to_string(),
+                    category: "auto".to_string(),
+                },
+            );
+        }
         crate::core::ports::ModelCatalog { models, source }
     }
 }
@@ -391,9 +406,11 @@ impl From<DynamicModelDiscovery> for crate::core::ports::ModelCatalog {
 pub fn resolve_model_name(raw: &str) -> anyhow::Result<String> {
     let lower = raw.trim().to_lowercase();
     match lower.as_str() {
+        CLI_DEFAULT_MODEL | "cli_default" | "native" | "agy-default" | "server-default"
+        | "default" => Ok(CLI_DEFAULT_MODEL.to_string()),
         AUTO_MODEL_ALIAS => Ok(AUTO_MODEL_ALIAS.to_string()),
 
-        // Gemini 4 Hydrogen Family (Current Defaults) & retired 3.8-flash aliases
+        // Gemini 4 Hydrogen Family & retired 3.8-flash aliases
         "gemini-4-hydrogen-medium"
         | "hydrogen-medium"
         | "gemini-hydrogen-medium"
@@ -403,8 +420,7 @@ pub fn resolve_model_name(raw: &str) -> anyhow::Result<String> {
         | "gemini-medium"
         | "gemini-flash-medium"
         | "flash"
-        | "gemini-flash"
-        | "default" => Ok(DEFAULT_MODEL.to_string()),
+        | "gemini-flash" => Ok(DEFAULT_MODEL.to_string()),
 
         "gemini-4-hydrogen-high"
         | "hydrogen-high"
