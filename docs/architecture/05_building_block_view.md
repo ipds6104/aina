@@ -1,8 +1,8 @@
 # 5. Struktur Blok Pembangun (Building Block View)
 
 > [!INFO] **Architecture Provenance & Freshness**
-> - **Verified Commit**: `2fc0874` (branch: `main`)
-> - **Verified Timestamp**: `2026-12-01T17:29:39+07:00`
+> - **Verified Commit**: `e5fcda8` (branch: `main`)
+> - **Verified Timestamp**: `2026-12-01T18:06:24+07:00`
 > - **Tracked Paths**: `src/core/domain/`, `src/adapters/`
 > - **Drift Status**: `verified`
 
