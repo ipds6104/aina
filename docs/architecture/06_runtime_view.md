@@ -1,8 +1,8 @@
 # 6. Alur Waktu Eksekusi (Runtime View)
 
 > [!INFO] **Architecture Provenance & Freshness**
-> - **Verified Commit**: `848e1e4` (branch: `main`)
-> - **Verified Timestamp**: `2026-12-01T08:07:32+07:00`
+> - **Verified Commit**: `0b0946c` (branch: `main`)
+> - **Verified Timestamp**: `2026-12-01T08:26:17+07:00`
 > - **Tracked Paths**: `src/core/usecases/process_message/`, `src/adapters/driven/sqlite_store/`, `src/core/domain/audit/`
 > - **Drift Status**: `verified`
 

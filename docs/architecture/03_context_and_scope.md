@@ -1,8 +1,8 @@
 # 3. Konteks dan Cakupan (Context and Scope)
 
 > [!INFO] **Architecture Provenance & Freshness**
-> - **Verified Commit**: `848e1e4` (branch: `main`)
-> - **Verified Timestamp**: `2026-12-01T08:07:32+07:00`
+> - **Verified Commit**: `0b0946c` (branch: `main`)
+> - **Verified Timestamp**: `2026-12-01T08:26:17+07:00`
 > - **Tracked Paths**: `src/`, `config/`, `skills/`
 > - **Drift Status**: `verified`
 
