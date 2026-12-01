@@ -1,8 +1,8 @@
 # 9. Keputusan Arsitektur (Architecture Decisions)
 
 > [!INFO] **Architecture Provenance & Freshness**
-> - **Verified Commit**: `8f4ed18` (branch: `main`)
-> - **Verified Timestamp**: `2026-11-30T08:55:52+07:00`
+> - **Verified Commit**: `848e1e4` (branch: `main`)
+> - **Verified Timestamp**: `2026-12-01T08:07:32+07:00`
 > - **Tracked Paths**: `src/core/domain/capability.rs`, `src/core/domain/audit/`, `src/adapters/driven/sqlite_store/audit.rs`
 > - **Drift Status**: `verified`
 
