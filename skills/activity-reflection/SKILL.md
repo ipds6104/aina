@@ -249,19 +249,26 @@ Skill ini secara aktif memformulasi kebutuhan riset internet saat refleksi untuk
 
 ---
 
-## 6. Jembatan Refleksi Teknis (Bridge ke Experience Library / Harness² Paradigm)
+## 6. Jembatan Refleksi Teknis & Koherensi Komposisional (Fase 24-28)
 
-Selain merawat kesehatan gaya hidup dan rutinitas harian (*Macro Reflection*), Aina memisahkan dan menghubungkan refleksi pemecahan masalah teknis (*Micro Reflection*) ke dalam **Experience Library**:
+Selain merawat keseimbangan gaya hidup dan rutinitas harian (*Macro Reflection*), Aina menyatukan refleksi teknis (*Micro Reflection*) dengan kerangka *Compositional Structure*:
 
-1. **Pemeriksaan Pengalaman Teknis**:
+1. **Pemeriksaan Kalibrasi, Drift 24 Jam & Distilasi MDL**:
+   ```bash
+   aina metacog reflect --hours 24
+   aina kb probe
+   ```
+   `reflect.py inspect` dan `reflect.py evaluate` secara otomatis menggabungkan hasil kedua perintah kanonik di atas (`compositional_health`) tanpa duplikasi perhitungan.
+2. **Pemeriksaan Pengalaman Teknis Aktif**:
    ```bash
    python3 skills/activity-reflection/scripts/reflect.py experience
    ```
-2. **Kristalisasi Otomatis Saat Ada Tugas Gagal**:
-   Bila saat inspeksi harian ditemukan kegagalan tugas di `scheduled_task_runs` atau error runtime, Aina tidak sekadar mencatatnya di memori sementara, melainkan mengkristalisasikannya ke basis memori teknis jangka panjang:
+3. **Kristalisasi Pelajaran Nyata (Tanpa Placeholder)**:
+   Bila saat inspeksi harian ditemukan kegagalan tugas di `scheduled_task_runs` atau *calibration drift*, diagnosa dulu akar masalah dan solusinya yang terverifikasi, lalu simpan memakai nilai konkret (CLI menolak nilai `<...>` atau `TBD`):
    ```bash
-   aina experience add --cue "<pemicu_masalah>" --lesson "<pelajaran_solusi>" --evidence "<bukti_eksekusi>" --domain "system"
+   aina experience add --cue "Timeout saat upload berkas" --lesson "Tambahkan --max-time 25 dan retry 2x pada curl endpoint" --evidence "Run #123 sukses 200 OK" --domain "system"
    ```
-3. **Pemanfaatan Otomatis (On-Demand Recall)**:
-   Pelajaran yang tersimpan di Experience Library akan secara otomatis ditarik oleh `ContextPreparer` saat tugas serupa datang di masa depan, mencegah Aina mengulang kesalahan teknis yang sama.
+   Jika `aina experience distill` mendeteksi klaster serumpun (`clusters_found > 0`), `reflect.py adapt --apply` akan mengkonsolidasikan klaster MDL via `aina experience distill --apply --json`, sedangkan saran diagnosa (`experience_distill`, `promotion_candidate`, `calibration_drift_review`, `kb_probe_review`) dicetak sebagai panduan agen tanpa dieksekusi mentah ke shell.
+4. **Pemanfaatan Otomatis (On-Demand Recall)**:
+   Pelajaran aktif yang terverifikasi (`consolidated_into IS NULL`) ditarik secara otomatis oleh `ContextPreparer` saat tugas serupa datang di masa depan.
 

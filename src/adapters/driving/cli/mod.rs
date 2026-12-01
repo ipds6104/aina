@@ -243,14 +243,17 @@ PENGGUNAAN:
                                 --desc, -d <desc>       Deskripsi fungsi skill
                                 --force, -f             Timpa / konfirmasi penghapusan
 
-    metacog [diag|capabilities|calibration] Observabilitas Metakognisi & Kalibrasi Self-Awareness
+    metacog [diag|capabilities|calibration|reflect] Observabilitas Metakognisi & Kalibrasi Self-Awareness
                               Subcommands:
                                 diag, diagnostics       Representasi diri R, ringkasan Brier score, dan status kalibrasi
                                 capabilities            Daftar kontrak tools, limit memori, batas OS, dan domain
                                 calibration             Statistik kalibrasi probabilistik (Brier Score, reliability diagram)
+                                reflect                 Evaluasi drift kalibrasi terkini + ringkasan distilasi MDL Experience Library
                               Options:
                                 --domain <domain>       Filter domain tertentu
                                 --limit <n>             Batas entri prediksi (default: 10)
+                                --hours <n>             Jendela evaluasi drift untuk reflect (default: 24)
+                                --apply-distill         Terapkan konsolidasi MDL saat menjalankan reflect
                                 --json                  Output format JSON terstruktur
 
     experience [list|search|get|add] Perpustakaan Pengalaman & Pelajaran Teruji (Harness² Paradigm)

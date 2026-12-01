@@ -11,9 +11,9 @@ pub use capability_registry::{
 };
 #[allow(unused_imports)]
 pub use prediction_engine::{
-    calculate_brier_score, calculate_calibration_stats, ComplexityTier,
-    MetacognitiveCalibrationStats, MetacognitivePrediction,
-    NewMetacognitivePrediction, ReliabilityBucket, TaskDomainType,
+    assess_calibration_drift, calculate_brier_score, calculate_calibration_stats,
+    CalibrationDriftReport, ComplexityTier, DomainDriftAlert, MetacognitiveCalibrationStats,
+    MetacognitivePrediction, NewMetacognitivePrediction, ReliabilityBucket, TaskDomainType,
 };
 #[allow(unused_imports)]
 pub use anti_confab_gate::{AntiConfabGate, AntiConfabResolution, TurnExecutionEvidence};

@@ -529,8 +529,10 @@ async fn handle_persona_set(mgr: &PersonaLifecycleManager, args: &[String]) -> a
 pub async fn handle_metacognition(args: &[String]) -> anyhow::Result<()> {
     let subcmd = args.first().map(|s| s.as_str()).unwrap_or("diag");
     let is_json = args.iter().any(|a| a == "--json");
+    let apply_distill = args.iter().any(|a| a == "--apply-distill");
     let mut domain_filter: Option<String> = None;
     let mut limit: usize = 10;
+    let mut hours: i64 = 24;
 
     let mut idx = 1;
     while idx < args.len() {
@@ -542,6 +544,11 @@ pub async fn handle_metacognition(args: &[String]) -> anyhow::Result<()> {
         }
         if (arg == "--limit" || arg == "-l") && idx + 1 < args.len() {
             limit = args[idx + 1].parse().unwrap_or(10);
+            idx += 2;
+            continue;
+        }
+        if arg == "--hours" && idx + 1 < args.len() {
+            hours = args[idx + 1].parse().unwrap_or(24);
             idx += 2;
             continue;
         }
@@ -619,6 +626,57 @@ pub async fn handle_metacognition(args: &[String]) -> anyhow::Result<()> {
                         println!("  • {}: Brier Score {:.4}", dom, brier);
                     }
                 }
+            }
+            Ok(())
+        }
+        "reflect" | "reflection" => {
+            let now_epoch = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let all_preds = store.list_metacognitive_predictions(500, None).await?;
+            let stats = crate::core::domain::metacognition::calculate_calibration_stats(&all_preds);
+            let drift = crate::core::domain::metacognition::assess_calibration_drift(
+                &all_preds,
+                hours,
+                now_epoch,
+            );
+            let distillation = store.distill_experiences(apply_distill).await?;
+
+            if is_json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "calibration": stats,
+                        "drift": drift,
+                        "distillation": distillation,
+                        "active_tools_count": manifest.tool_contracts.len(),
+                    })
+                );
+            } else {
+                println!("🪞 [COMPOSITIONAL REFLECTION & DRIFT REPORT]\n");
+                println!(
+                    "• Kalibrasi Global : Mean Brier {:.4} | BSS {:.4} ({})",
+                    stats.mean_brier_score, stats.brier_skill_score, stats.calibration_status
+                );
+                println!(
+                    "• Drift {}j Terkini  : {} ({} prediksi selesai, Brier {:.4}, Fail {:.1}%)",
+                    drift.window_hours,
+                    drift.calibration_shift,
+                    drift.recent_resolved,
+                    drift.recent_mean_brier,
+                    drift.recent_failure_rate * 100.0
+                );
+                for d in &drift.drifted_domains {
+                    println!("  ⚠️ [{}] {}", d.domain, d.reason);
+                }
+                println!(
+                    "• Distilasi MDL    : {} aktif | {} klaster | {} kandidat promosi (applied={})",
+                    distillation.total_active_before,
+                    distillation.clusters_found,
+                    distillation.promotion_candidates.len(),
+                    distillation.applied
+                );
             }
             Ok(())
         }

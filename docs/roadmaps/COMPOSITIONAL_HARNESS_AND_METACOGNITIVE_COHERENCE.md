@@ -1,6 +1,6 @@
 # 🧩 Master Roadmap: Compositional Harness & Metacognitive Coherence Architecture
 
-> **Status**: COMPLETED (All Phases 23-27 Implemented & Verified on `main` — Aligned with arc42, Hexagonal Core `ADR-001`, & Upstream Neutrality `ADR-004`)
+> **Status**: COMPLETED (All Phases 23-28 Implemented & Verified on `main` — Aligned with arc42, Hexagonal Core `ADR-001`, & Upstream Neutrality `ADR-004`)
 > **Target Release**: Aina v0.4.0 *(melanjutkan Fase 17-20 Security Shield dan Fase 21-22 Concurrent Scheduler & Pluggable KB)*
 > **Prinsip Utama**: *"Compositional Compression Over Flat Bloat. Live Manifest Composition Over Static Lists. Adaptive Depth for Nonstationary Contexts. Cross-Scale Verification."*
 > **Landasan Teoretis**: Elmoznino et al. (*"Defining and Generating Compositional Structure"*, arXiv:2610.20922v1): `C(x_a, x_b -> x) := K(m_x | m_{x_a}, m_{x_b})`, multiscale compositional profiles, left-to-right open-ended curricula, dynamic depth for nonstationary streams, dan function-level routing vs adaptation testing (`Algorithms 4-5`).
@@ -38,6 +38,7 @@ Roadmap ini menuntaskan kelima celah koherensi tersebut melalui **Fase 23 hingga
 | **Fase 25** | [`PHASE_25_EVIDENCE_DRIVEN_CONFAB_GATE_AND_DYNAMIC_TRIAGE.md`](phases/PHASE_25_EVIDENCE_DRIVEN_CONFAB_GATE_AND_DYNAMIC_TRIAGE.md) | Refactor `AntiConfabGate` dari string hardcoded Story ke ringkasan bukti eksekusi tool/audit aktual per chat, dan pemanfaatan penuh `AgentCapabilityManifest` di `TaskTriageEngine` untuk menilai kompleksitas komposisional (*Low/Medium/High/Critical*) + panduan kedalaman langkah dinamis | ADR-001, ADR-020, RISK-20, QS-17 | COMPLETED |
 | **Fase 26** | [`PHASE_26_LIVE_METACOGNITIVE_CALIBRATION_LOOP.md`](phases/PHASE_26_LIVE_METACOGNITIVE_CALIBRATION_LOOP.md) | Integrasi siklus ex-ante `NewMetacognitivePrediction` dan ex-post `resolve_metacognitive_prediction` (*Brier score*) langsung di `ProcessIncomingMessageUseCase::execute` berdasar domain & tier hasil triase `ContextPreparer` | ADR-001, ADR-020, QS-17 | COMPLETED |
 | **Fase 27** | [`PHASE_27_COMPOSITION_PROBE_AND_CROSS_SCALE_GATES.md`](phases/PHASE_27_COMPOSITION_PROBE_AND_CROSS_SCALE_GATES.md) | Penambahan `CompositionProbeReport` (`KbPlugEngine::probe_composition`) & perintah `aina kb probe` (deteksi tabrakan skill, hazard saluran WhatsApp, jangkauan katalog lintas-skala) + flag `--with-harness` di `aina skill probe` | ADR-004, ADR-020, RISK-20, QS-17 | COMPLETED |
+| **Fase 28** | [`PHASE_28_COMPOSITIONAL_REFLECTION_LOOP.md`](phases/PHASE_28_COMPOSITIONAL_REFLECTION_LOOP.md) | Penyatuan siklus refleksi (`skills/activity-reflection/`), deteksi *calibration drift* (`assess_calibration_drift`, `aina metacog reflect`), distilasi MDL otomatis, serta guard eksekusi `cmd_adapt --apply` | ADR-001, ADR-004, ADR-020, QS-17 | COMPLETED |
 
 ---
 

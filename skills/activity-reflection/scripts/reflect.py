@@ -11,16 +11,24 @@ Engine Refleksi Aktivitas & Adaptasi Diri Otonom Aina:
 """
 
 import os
+import re
 import sys
 import json
+import shutil
 import sqlite3
 import argparse
+import subprocess
 import urllib.request
 import urllib.error
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, List, Optional, Tuple
 
 WIB = timezone(timedelta(hours=7))
+
+# Aksi adaptasi yang aman dieksekusi langsung sebagai perintah CLI di `cmd_adapt --apply`.
+# Aksi diagnostik/advisory (`experience_distill`, `promotion_candidate`, `calibration_drift_review`,
+# `kb_probe_review`) hanya dicetak sebagai panduan untuk agen agar tidak dieksekusi mentah ke shell.
+EXECUTABLE_ADAPT_ACTIONS = {"edit", "discover_interest", "cli"}
 
 # Pontianak Geolocation (Khatulistiwa)
 PONTIANAK_LAT = -0.0263
@@ -275,8 +283,54 @@ def harvest_daily_runs(db_path: str = DEFAULT_DB_PATH, limit: int = 15) -> List[
         conn.close()
 
 
+def resolve_aina_bin() -> Optional[str]:
+    """Mencari binary `aina` kanonik dari AINA_BIN atau PATH tanpa menduplikasi logika Rust."""
+    env_bin = os.environ.get("AINA_BIN")
+    if env_bin and os.path.isfile(env_bin) and os.access(env_bin, os.X_OK):
+        return env_bin
+    return shutil.which("aina")
+
+
+def run_aina_json(
+    subargs: List[str],
+    db_path: Optional[str] = None,
+    timeout: int = 15,
+) -> Optional[Dict[str, Any]]:
+    """Memanggil subcommand `aina ... --json` secara non-interaktif sebagai single source of truth."""
+    aina_bin = resolve_aina_bin()
+    if not aina_bin:
+        return None
+    env = os.environ.copy()
+    if db_path:
+        env["DATABASE_PATH"] = db_path
+    cmd = [aina_bin, *subargs]
+    if "--json" not in cmd:
+        cmd.append("--json")
+    try:
+        proc = subprocess.run(
+            cmd,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return None
+        return json.loads(proc.stdout)
+    except Exception:
+        return None
+
+
+def harvest_compositional_health(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any]:
+    """Mengumpulkan metrik Fase 23-28 dari CLI Rust kanonik (`aina metacog reflect` & `aina kb probe`)."""
+    return {
+        "metacog": run_aina_json(["metacog", "reflect", "--hours", "24"], db_path=db_path),
+        "kb_probe": run_aina_json(["kb", "probe"]),
+    }
+
+
 def harvest_experience_records(db_path: str = DEFAULT_DB_PATH, limit: int = 5) -> List[Dict[str, Any]]:
-    """Membaca catatan pengalaman teknis (Experience Library - Harness² format) dari SQLite."""
+    """Membaca catatan pengalaman teknis aktif (non-consolidated, non-placeholder) dari SQLite."""
     conn = get_sqlite_conn(db_path)
     if not conn:
         return []
@@ -285,28 +339,41 @@ def harvest_experience_records(db_path: str = DEFAULT_DB_PATH, limit: int = 5) -
         cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='experience_records'")
         if not cur.fetchone():
             return []
+        cur.execute("PRAGMA table_info(experience_records)")
+        cols = {r[1] for r in cur.fetchall()}
+        where_clauses = [
+            "TRIM(lesson) NOT LIKE '<%>'",
+            "TRIM(cue) NOT LIKE '<%>'",
+            "TRIM(lesson) != ''",
+        ]
+        if "consolidated_into" in cols:
+            where_clauses.append("consolidated_into IS NULL")
+        reuse_col = "reuse_count" if "reuse_count" in cols else "1 AS reuse_count"
+        order_col = "reuse_count DESC, created_at_epoch DESC" if "reuse_count" in cols else "created_at_epoch DESC"
         cur.execute(
-            """
-            SELECT id, domain, cue, lesson, evidence, confidence, task_id, created_at_epoch
+            f"""
+            SELECT id, domain, cue, lesson, evidence, confidence, task_id, {reuse_col}, created_at_epoch
             FROM experience_records
-            ORDER BY created_at_epoch DESC
+            WHERE {' AND '.join(where_clauses)}
+            ORDER BY {order_col}
             LIMIT ?
             """,
-            (limit,)
+            (limit,),
         )
         rows = cur.fetchall()
-        exps = []
-        for r in rows:
-            exps.append({
+        return [
+            {
                 "id": r["id"],
                 "domain": r["domain"],
                 "cue": r["cue"],
                 "lesson": r["lesson"],
                 "evidence": r["evidence"],
                 "confidence": r["confidence"],
-                "task_id": r["task_id"]
-            })
-        return exps
+                "task_id": r["task_id"],
+                "reuse_count": r["reuse_count"],
+            }
+            for r in rows
+        ]
     except Exception as e:
         sys.stderr.write(f"Gagal memanen experience_records: {e}\n")
         return []
@@ -314,42 +381,29 @@ def harvest_experience_records(db_path: str = DEFAULT_DB_PATH, limit: int = 5) -
         conn.close()
 
 
+def _significant_tokens(text: str) -> set:
+    stopwords = {"yang", "dan", "atau", "untuk", "dari", "dengan", "pada", "dalam", "gagal", "error", "the", "and", "for"}
+    return {
+        tok
+        for tok in re.findall(r"[a-z0-9_-]{3,}", text.lower())
+        if tok not in stopwords
+    }
+
+
 def find_matching_experience(query: str, db_path: str = DEFAULT_DB_PATH) -> Optional[Dict[str, Any]]:
-    """Mencari apakah ada pelajaran pengalaman terdahulu yang cocok dengan error/query."""
-    conn = get_sqlite_conn(db_path)
-    if not conn:
+    """Mencari pelajaran pengalaman aktif teruji dengan overlap token bermakna (menghindari child terkonsolidasi)."""
+    q_tokens = _significant_tokens(query)
+    if not q_tokens:
         return None
-    try:
-        cur = conn.cursor()
-        cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='experience_records'")
-        if not cur.fetchone():
-            return None
-        pattern = f"%{query.strip()}%"
-        cur.execute(
-            """
-            SELECT id, domain, cue, lesson, evidence, confidence
-            FROM experience_records
-            WHERE cue LIKE ? OR lesson LIKE ? OR evidence LIKE ?
-            ORDER BY created_at_epoch DESC
-            LIMIT 1
-            """,
-            (pattern, pattern, pattern)
-        )
-        row = cur.fetchone()
-        if row:
-            return {
-                "id": row["id"],
-                "domain": row["domain"],
-                "cue": row["cue"],
-                "lesson": row["lesson"],
-                "evidence": row["evidence"],
-                "confidence": row["confidence"]
-            }
-        return None
-    except Exception:
-        return None
-    finally:
-        conn.close()
+    active = harvest_experience_records(db_path, limit=100)
+    best: Optional[Tuple[int, Dict[str, Any]]] = None
+    min_overlap = 1 if len(q_tokens) <= 2 else 2
+    for rec in active:
+        rec_tokens = _significant_tokens(f"{rec['cue']} {rec['lesson']}")
+        overlap = len(q_tokens & rec_tokens)
+        if overlap >= min_overlap and (best is None or overlap > best[0]):
+            best = (overlap, rec)
+    return best[1] if best else None
 
 
 def harvest_recent_status_journal(journal_path: str = DEFAULT_JOURNAL_PATH, limit: int = 10) -> List[Dict[str, Any]]:
@@ -426,7 +480,8 @@ def harvest_chat_audits(db_path: str = DEFAULT_DB_PATH, limit: int = 10) -> List
 def evaluate_daily_experience(
     runs: List[Dict[str, Any]],
     journal: List[Dict[str, Any]],
-    weather: Dict[str, Any]
+    weather: Dict[str, Any],
+    compositional_health: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Mengevaluasi keseimbangan aktivitas, tingkat kebosanan (boredom score),
@@ -590,6 +645,7 @@ def evaluate_daily_experience(
                 "reason": outfit_reason
             }
         },
+        "compositional_health": compositional_health or {"metacog": None, "kb_probe": None},
         "web_search_prompts": web_search_prompts
     }
 
@@ -677,7 +733,88 @@ def generate_adaptation_suggestions(
             "description": f"Kristalisasi kegagalan teknis tugas `{fr['title']}` ke Experience Library setelah solusi terverifikasi (placeholder <...> akan ditolak CLI)."
         })
 
+    # 6. Koherensi Komposisional Paper (Fase 24, 26, 27, 28): MDL Distill, Calibration Drift, KB Probe
+    comp = eval_result.get("compositional_health") or {}
+    metacog = comp.get("metacog") or {}
+    distill = metacog.get("distillation") or {}
+    if distill.get("clusters_found", 0) > 0:
+        suggestions.append({
+            "slug": "experience_mdl_distill",
+            "action": "cli",
+            "cmd": "aina experience distill --apply --json",
+            "description": f"Konsolidasikan {distill['clusters_found']} klaster pengalaman MDL menjadi abstraksi komposisional."
+        })
+
+    promo = distill.get("promotion_candidates") or []
+    if promo:
+        top = promo[0]
+        suggestions.append({
+            "slug": "skill_promotion_review",
+            "action": "promotion_candidate",
+            "cmd": f"Tinjau promosi kandidat skill (reuse={top.get('reuse_count', 2)}x): `{top.get('cue', '')[:60]}` via `aina skill scaffold` jika pola stabil.",
+            "description": f"Ditemukan {len(promo)} pola pengalaman dengan reuse tinggi yang layak dipertimbangkan sebagai skill persisten."
+        })
+
+    drift = metacog.get("drift") or {}
+    if drift.get("calibration_shift") == "drifting" or drift.get("drifted_domains"):
+        doms = ", ".join(d.get("domain", "?") for d in (drift.get("drifted_domains") or [])) or "global"
+        suggestions.append({
+            "slug": "metacog_calibration_drift",
+            "action": "calibration_drift_review",
+            "cmd": f"Periksa calibration drift domain [{doms}] memakai `aina metacog reflect --hours 24` dan turunkan/sesuaikan kompleksitas atau perbaiki akar gagalnya.",
+            "description": f"Deteksi nonstationary calibration drift ({drift.get('calibration_shift')}) pada domain: {doms}."
+        })
+
+    kb_probe = comp.get("kb_probe") or {}
+    if kb_probe and kb_probe.get("is_clean") is False:
+        suggestions.append({
+            "slug": "kb_composition_probe",
+            "action": "kb_probe_review",
+            "cmd": f"Jalankan `aina kb probe` untuk menyelesaikan {kb_probe.get('warnings_count', 1)} peringatan komposisi KB lintas-skala.",
+            "description": "Repository Knowledge Base terpasang masih memiliki peringatan adaptasi lintas-skala."
+        })
+
     return suggestions
+
+
+def _collect_evaluation(args: argparse.Namespace) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Helper tunggal mengumpulkan evaluasi harian beserta sinyal komposisional (tanpa duplikasi)."""
+    runs = harvest_daily_runs(args.db, limit=args.limit)
+    journal = harvest_recent_status_journal(args.journal, limit=args.limit)
+    weather = fetch_pontianak_weather()
+    comp = harvest_compositional_health(args.db)
+    res = evaluate_daily_experience(runs, journal, weather, compositional_health=comp)
+    return res, weather
+
+
+def _print_compositional_health_lines(comp: Optional[Dict[str, Any]]) -> None:
+    if not comp:
+        return
+    metacog = comp.get("metacog")
+    kb_probe = comp.get("kb_probe")
+    print("-" * 68)
+    print("🧬 Koherensi Komposisional & Kalibrasi Metakognisi (Fase 24-28):")
+    if metacog:
+        cal = metacog.get("calibration") or {}
+        drift = metacog.get("drift") or {}
+        distill = metacog.get("distillation") or {}
+        print(
+            f"   • Kalibrasi Brier : {cal.get('mean_brier_score', 0.0):.4f} "
+            f"(BSS: {cal.get('brier_skill_score', 0.0):.4f}, Selesai: {cal.get('resolved_predictions', 0)})"
+        )
+        print(
+            f"   • Drift 24 Jam    : {drift.get('calibration_shift', 'unknown')} "
+            f"({drift.get('recent_resolved', 0)} prediksi, fail={drift.get('recent_failure_rate', 0.0) * 100:.1f}%)"
+        )
+        print(
+            f"   • Experience MDL  : {distill.get('total_active_before', 0)} aktif | "
+            f"{distill.get('clusters_found', 0)} klaster | {len(distill.get('promotion_candidates') or [])} kandidat promosi"
+        )
+    else:
+        print("   • Metakognisi CLI : (binary `aina` tidak tersedia di PATH; dilewati)")
+    if kb_probe:
+        status_str = "BERSIH" if kb_probe.get("is_clean") else f"PERINGATAN ({kb_probe.get('warnings_count', 0)})"
+        print(f"   • KB Probe        : {status_str} ({kb_probe.get('skills_checked', 0)} skill diperiksa)")
 
 
 def cmd_inspect(args: argparse.Namespace) -> None:
@@ -686,13 +823,15 @@ def cmd_inspect(args: argparse.Namespace) -> None:
     journal = harvest_recent_status_journal(args.journal, limit=args.limit)
     audits = harvest_chat_audits(args.db, limit=args.limit)
     weather = fetch_pontianak_weather()
+    comp = harvest_compositional_health(args.db)
 
     if args.json:
         print(json.dumps({
             "weather": weather,
             "scheduled_runs_today": runs,
             "recent_status_journal": journal,
-            "chat_audits_today": audits
+            "chat_audits_today": audits,
+            "compositional_health": comp,
         }, indent=2, ensure_ascii=False))
         return
 
@@ -748,6 +887,7 @@ def cmd_inspect(args: argparse.Namespace) -> None:
             tools = ", ".join(a["tools"]) if a["tools"] else "none"
             print(f"   • [{a['time_str']}] Chat: {a['chat_jid'][:15]}... | Tools: [{tools}] ({a['duration_secs']:.1f}s)")
 
+    _print_compositional_health_lines(comp)
     print("=" * 68)
 
 
@@ -764,11 +904,7 @@ def cmd_weather(args: argparse.Namespace) -> None:
 
 def cmd_evaluate(args: argparse.Namespace) -> None:
     """Mengevaluasi pengalaman hari ini dan menghitung tingkat kebosanan & variasi."""
-    runs = harvest_daily_runs(args.db, limit=args.limit)
-    journal = harvest_recent_status_journal(args.journal, limit=args.limit)
-    weather = fetch_pontianak_weather()
-
-    res = evaluate_daily_experience(runs, journal, weather)
+    res, weather = _collect_evaluation(args)
     if args.json:
         print(json.dumps(res, indent=2, ensure_ascii=False))
         return
@@ -801,16 +937,13 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
     print(f"      \"{recs['destination']['desc']}\"")
     print(f"   👗 Pilihan Busana   : `{recs['outfit']['preset']}`")
     print(f"      Alasan: {recs['outfit']['reason']}")
+    _print_compositional_health_lines(res.get("compositional_health"))
     print("=" * 68)
 
 
 def cmd_suggest(args: argparse.Namespace) -> None:
     """Menyusun saran modifikasi perintah aktivitas CLI yang siap dieksekusi."""
-    runs = harvest_daily_runs(args.db, limit=args.limit)
-    journal = harvest_recent_status_journal(args.journal, limit=args.limit)
-    weather = fetch_pontianak_weather()
-
-    res = evaluate_daily_experience(runs, journal, weather)
+    res, weather = _collect_evaluation(args)
     suggestions = generate_adaptation_suggestions(res, weather)
 
     if args.json:
@@ -847,12 +980,8 @@ def cmd_suggest(args: argparse.Namespace) -> None:
 
 
 def cmd_adapt(args: argparse.Namespace) -> None:
-    """Mengeksekusi penyesuaian aktivitas secara langsung atau via dry-run."""
-    runs = harvest_daily_runs(args.db, limit=args.limit)
-    journal = harvest_recent_status_journal(args.journal, limit=args.limit)
-    weather = fetch_pontianak_weather()
-
-    res = evaluate_daily_experience(runs, journal, weather)
+    """Mengeksekusi penyesuaian aktivitas CLI secara aman (advisory tidak dieksekusi ke shell)."""
+    res, weather = _collect_evaluation(args)
     suggestions = generate_adaptation_suggestions(res, weather)
 
     if not suggestions:
@@ -862,9 +991,12 @@ def cmd_adapt(args: argparse.Namespace) -> None:
     print(f"Ditemukan {len(suggestions)} saran adaptasi aktivitas.")
     for s in suggestions:
         cmd = s["cmd"]
+        action = s.get("action", "")
+        if action not in EXECUTABLE_ADAPT_ACTIONS:
+            print(f"\n[Panduan Diagnosa Agent ({action})]: {cmd}")
+            continue
         print(f"\n[Menjalankan]: {cmd}")
         if args.apply:
-            import subprocess
             try:
                 ret = subprocess.run(cmd, shell=True, capture_output=True, text=True)
                 if ret.returncode == 0:
@@ -880,11 +1012,7 @@ def cmd_adapt(args: argparse.Namespace) -> None:
 
 def cmd_search_queries(args: argparse.Namespace) -> None:
     """Menampilkan query riset web yang direkomendasikan berdasarkan kondisi saat ini."""
-    runs = harvest_daily_runs(args.db, limit=args.limit)
-    journal = harvest_recent_status_journal(args.journal, limit=args.limit)
-    weather = fetch_pontianak_weather()
-
-    res = evaluate_daily_experience(runs, journal, weather)
+    res, _weather = _collect_evaluation(args)
     prompts = res.get("web_search_prompts", [])
 
     if args.json:
