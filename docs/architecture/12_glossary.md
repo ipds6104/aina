@@ -1,8 +1,8 @@
 # 12. Glosarium Istilah (Glossary)
 
 > [!INFO] **Architecture Provenance & Freshness**
-> - **Verified Commit**: `44468ff` (branch: `main`)
-> - **Verified Timestamp**: `2026-12-01T09:32:26+07:00`
+> - **Verified Commit**: `638425d` (branch: `main`)
+> - **Verified Timestamp**: `2026-12-01T13:39:46+07:00`
 > - **Tracked Paths**: `src/core/domain/`, `src/core/ports/`, `src/adapters/`
 > - **Drift Status**: `verified`
 
