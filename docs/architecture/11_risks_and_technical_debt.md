@@ -1,8 +1,8 @@
 # 11. Risiko dan Hutang Teknis (Risks and Technical Debt)
 
 > [!INFO] **Architecture Provenance & Freshness**
-> - **Verified Commit**: `638425d` (branch: `main`)
-> - **Verified Timestamp**: `2026-12-01T13:39:46+07:00`
+> - **Verified Commit**: `6f0289b` (branch: `main`)
+> - **Verified Timestamp**: `2026-12-01T16:50:48+07:00`
 > - **Tracked Paths**: `src/core/domain/audit/`, `src/core/usecases/process_message/`, `src/adapters/driven/sqlite_store/`
 > - **Drift Status**: `verified`
 

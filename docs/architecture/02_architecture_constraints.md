@@ -1,8 +1,8 @@
 # 2. Batasan Arsitektur (Architecture Constraints)
 
 > [!INFO] **Architecture Provenance & Freshness**
-> - **Verified Commit**: `638425d` (branch: `main`)
-> - **Verified Timestamp**: `2026-12-01T13:39:46+07:00`
+> - **Verified Commit**: `6f0289b` (branch: `main`)
+> - **Verified Timestamp**: `2026-12-01T16:50:48+07:00`
 > - **Tracked Paths**: `src/`, `config/`, `skills/`
 > - **Drift Status**: `verified`
 
