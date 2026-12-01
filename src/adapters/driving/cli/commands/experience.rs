@@ -172,6 +172,21 @@ pub async fn handle_experience(args: &[String]) -> anyhow::Result<()> {
                 task_id,
             };
 
+            if let Err(msg) = crate::core::domain::ExperienceConsolidator::validate_new_record(&new_rec) {
+                if is_json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "status": "error",
+                            "error": msg,
+                        })
+                    );
+                } else {
+                    eprintln!("Error: {}", msg);
+                }
+                std::process::exit(1);
+            }
+
             let exp_id = store.record_experience(&new_rec).await?;
             if is_json {
                 println!(

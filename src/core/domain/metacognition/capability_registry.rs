@@ -271,13 +271,41 @@ impl AgentCapabilityManifest {
                 continue;
             }
             let mut tags = vec![sk.source.clone(), name.to_lowercase()];
-            for word in sk
+            for tok in sk
                 .name
-                .split(|c: char| !c.is_alphanumeric())
-                .chain(sk.description.split(|c: char| !c.is_alphanumeric()))
+                .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
             {
-                let w = word.trim().to_lowercase();
+                let w = tok.trim().to_lowercase();
                 if w.len() >= 3 && !tags.contains(&w) && tags.len() < 12 {
+                    tags.push(w);
+                }
+            }
+            for w in super::experience::ExperienceConsolidator::significant_tokens(&sk.description) {
+                if matches!(
+                    w.as_str(),
+                    "skill"
+                        | "tool"
+                        | "tools"
+                        | "agent"
+                        | "status"
+                        | "data"
+                        | "file"
+                        | "files"
+                        | "check"
+                        | "report"
+                        | "laporan"
+                        | "dokumen"
+                        | "document"
+                        | "otomatis"
+                        | "mengelola"
+                        | "membuat"
+                        | "membaca"
+                        | "sistem"
+                        | "system"
+                ) {
+                    continue;
+                }
+                if !tags.contains(&w) && tags.len() < 12 {
                     tags.push(w);
                 }
             }

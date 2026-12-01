@@ -41,6 +41,10 @@ fn generate_experience_id(now: i64) -> String {
 /// jika pelajaran serupa sudah ada pada domain yang sama (`C ~ 0`),
 /// perkuat `reuse_count` & `evidence` record lama alih-alih menumpuk duplikasi IID.
 pub fn record_experience(conn: &Connection, exp: &NewExperienceRecord) -> anyhow::Result<String> {
+    if let Err(msg) = ExperienceConsolidator::validate_new_record(exp) {
+        anyhow::bail!("{}", msg);
+    }
+
     let now = current_epoch_secs();
     let confidence = exp.confidence.unwrap_or(1.0).clamp(0.0, 1.0);
 

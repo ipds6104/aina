@@ -124,14 +124,28 @@ impl TaskTriageEngine {
         for (name, contract) in &manifest.tool_contracts {
             let name_lower = name.to_lowercase();
             let direct_name_hit = task_lower.contains(&name_lower);
-            let tag_hit = contract.capability_tags.iter().any(|tag| {
-                let t = tag.to_lowercase();
-                if t == "plugged_kb" || t == "custom_skill" || t == "variable" {
-                    return false;
-                }
-                query_tokens.contains(&t) || (t.len() >= 4 && task_lower.contains(&t))
-            });
-            if direct_name_hit || tag_hit {
+            let is_dynamic_skill = contract
+                .capability_tags
+                .iter()
+                .any(|tag| tag == "plugged_kb" || tag == "custom_skill");
+
+            let specific_tag_hits = contract
+                .capability_tags
+                .iter()
+                .filter(|tag| {
+                    let t = tag.to_lowercase();
+                    if matches!(
+                        t.as_str(),
+                        "plugged_kb" | "custom_skill" | "variable" | "skill" | "data" | "file" | "status"
+                    ) {
+                        return false;
+                    }
+                    query_tokens.contains(&t) || (t.len() >= 5 && task_lower.contains(&t))
+                })
+                .count();
+
+            let required_hits = if is_dynamic_skill { 2 } else { 1 };
+            if direct_name_hit || specific_tag_hits >= required_hits {
                 matched.push(name.clone());
             }
         }
@@ -142,7 +156,13 @@ impl TaskTriageEngine {
                 list.push(tool_name.to_string());
             }
         };
-        if task_lower.contains("status") || task_lower.contains("story") {
+        let is_persona_status_intent = task_lower.contains("status story")
+            || task_lower.contains("story whatsapp")
+            || task_lower.contains("posting status")
+            || task_lower.contains("status whatsapp")
+            || task_lower.contains("buatkan story")
+            || task_lower.contains("foto profil");
+        if is_persona_status_intent {
             add_if_exists(&mut matched, "wa_tool.py");
             add_if_exists(&mut matched, "generate_image");
         }
@@ -154,6 +174,11 @@ impl TaskTriageEngine {
             || task_lower.contains("edit")
             || task_lower.contains("deploy")
             || task_lower.contains("kb ")
+            || task_lower.contains("aina ")
+            || task_lower.contains("db ")
+            || task_lower.contains(".db")
+            || task_lower.contains("query ")
+            || task_lower.contains("mime")
         {
             add_if_exists(&mut matched, "run_command");
         }
@@ -184,7 +209,7 @@ impl TaskTriageEngine {
 
         let domain_type = if matched.iter().any(|t| t == "agy-doc-extract") {
             TaskDomainType::DocExtract
-        } else if matched.iter().any(|t| t == "wa_tool.py" || t == "generate_image") {
+        } else if matched.iter().any(|t| t == "generate_image") || is_persona_status_intent {
             TaskDomainType::PersonaStatus
         } else if task_lower.contains("jadwal") || task_lower.contains("cron") || task_lower.contains("ingatkan") {
             TaskDomainType::ScheduleTask
@@ -244,5 +269,50 @@ mod tests {
         );
         assert_eq!(res_multi.complexity_tier, ComplexityTier::High);
         assert!(res_multi.requires_stepwise_decomposition);
+    }
+
+    #[test]
+    fn test_whatsapp_troubleshooting_and_cli_diagnostics_do_not_inflate_or_misclassify() {
+        let noisy_manifest = AgentCapabilityManifest::default_manifest().with_skills(&[
+            SkillCapabilityInput {
+                name: "regsosek-data".to_string(),
+                description: "Mengelola data kegiatan statistik dan status laporan Excel".to_string(),
+                source: "custom_skill".to_string(),
+            },
+            SkillCapabilityInput {
+                name: "data-pejabat-progress".to_string(),
+                description: "Cek progress kegiatan dan status monitoring berkas".to_string(),
+                source: "plugged_kb".to_string(),
+            },
+            SkillCapabilityInput {
+                name: "satudata-export".to_string(),
+                description: "Ekspor metadata dan indeks tabel ke dokumen Excel".to_string(),
+                source: "plugged_kb".to_string(),
+            },
+        ]);
+
+        // Diagnostic CLI query ("aina kb probe") should stay CodingAgent / Low, not High
+        let probe_res = TaskTriageEngine::assess_compositional_depth(
+            "Aina, jalankan aina kb probe untuk Knowledge Base yang terpasang sekarang",
+            &noisy_manifest,
+        );
+        assert_eq!(probe_res.complexity_tier, ComplexityTier::Low);
+        assert_eq!(probe_res.domain_type, TaskDomainType::CodingAgent);
+
+        // Excel troubleshooting mentioning WhatsApp must NOT trigger PersonaStatus
+        let excel_wa = TaskTriageEngine::assess_compositional_depth(
+            "Tolong bantu cek aturan pengiriman berkas Excel biar tidak gagal dibuka di WhatsApp",
+            &noisy_manifest,
+        );
+        assert_ne!(excel_wa.domain_type, TaskDomainType::PersonaStatus);
+        assert_ne!(excel_wa.complexity_tier, ComplexityTier::High);
+
+        // DB prediction history check mentioning "chat WhatsApp" must be CodingAgent & non-High
+        let db_check = TaskTriageEngine::assess_compositional_depth(
+            "Cek riwayat metacognitive_predictions dan query DB aina.db apakah chat WhatsApp ikut tercatat",
+            &noisy_manifest,
+        );
+        assert_eq!(db_check.domain_type, TaskDomainType::CodingAgent);
+        assert_ne!(db_check.complexity_tier, ComplexityTier::High);
     }
 }

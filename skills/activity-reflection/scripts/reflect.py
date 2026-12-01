@@ -664,12 +664,17 @@ def generate_adaptation_suggestions(
     failed_items = perf.get("failed_task_items", [])
     for fr in failed_items:
         err_msg = (fr.get("error") or "execution error").replace('"', "'")[:40]
-        sug_cmd = f'aina experience add --cue "{fr["title"]} gagal: {err_msg}" --lesson "<solusi perbaikan>" --evidence "Tercatat di run #{fr["id"]}" --domain "system"'
+        sug_cmd = (
+            f'Diagnosa akar masalah "{fr["title"]} gagal: {err_msg}" lalu catat solusi nyata: '
+            f'aina experience add --cue "{fr["title"]} gagal: {err_msg}" '
+            f'--lesson "JELASKAN_AKAR_MASALAH_DAN_SOLUSI_VERIFIED" '
+            f'--evidence "Tercatat di run #{fr["id"]}" --domain "system"'
+        )
         suggestions.append({
             "slug": f"experience_{fr['id']}",
             "action": "experience_distill",
             "cmd": sug_cmd,
-            "description": f"Kristalisasi kegagalan teknis tugas `{fr['title']}` ke dalam Experience Library (Harness² format)."
+            "description": f"Kristalisasi kegagalan teknis tugas `{fr['title']}` ke Experience Library setelah solusi terverifikasi (placeholder <...> akan ditolak CLI)."
         })
 
     return suggestions
@@ -711,7 +716,7 @@ def cmd_inspect(args: argparse.Namespace) -> None:
                 if matching:
                     print(f"      💡 Solusi Teruji (Experience Library): \"{matching['lesson']}\"")
                 else:
-                    print(f"      👉 Rekomendasi: `aina experience add --cue \"{r['title']} error: {r['error'][:40]}\" --lesson \"<solusi>\" --evidence \"Run {r['id']}\"`")
+                    print(f"      👉 Rekomendasi: diagnosa error `{r['error'][:40]}`, lalu jalankan `aina experience add --cue \"{r['title']} error: {r['error'][:40]}\" --lesson \"ISI_SOLUSI_NYATA\" --evidence \"Run {r['id']}\"`")
             elif r["output_preview"]:
                 print(f"      💬 Output: {r['output_preview']}")
 

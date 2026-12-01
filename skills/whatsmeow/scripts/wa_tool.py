@@ -24,11 +24,41 @@ import urllib.request
 import urllib.error
 import urllib.parse
 import csv
+import mimetypes
 from typing import Optional, Dict, Any, List, Union
 
 DEFAULT_BASE_URL = "http://localhost:3000"
 DEFAULT_TIMEOUT_SECS = 30
 CURRENT_ARGS = None
+
+EXPLICIT_MIME_TYPES: Dict[str, str] = {
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".xls": "application/vnd.ms-excel",
+    ".xlsm": "application/vnd.ms-excel.sheet.macroEnabled.12",
+    ".csv": "text/csv",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".doc": "application/msword",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".pdf": "application/pdf",
+    ".webp": "image/webp",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".m4a": "audio/mp4",
+}
+
+
+def detect_mime_type(file_path: str) -> str:
+    """Resolve explicit MIME type so curl multipart uploads do not default Office/OOXML files to octet-stream."""
+    ext = os.path.splitext(file_path)[1].lower()
+    if ext in EXPLICIT_MIME_TYPES:
+        return EXPLICIT_MIME_TYPES[ext]
+    guessed, _ = mimetypes.guess_type(file_path)
+    return guessed or "application/octet-stream"
+
+
+def format_curl_file_arg(file_path: str) -> str:
+    """Build curl -F file field with explicit ;type=<mime>."""
+    return f"file=@{file_path};type={detect_mime_type(file_path)}"
 
 def normalize_jid(target: str) -> str:
     """
@@ -724,7 +754,7 @@ def cmd_send_media(args):
         "-H", f"Authorization: Bearer {api_key}",
         "-F", f"recipient={recipient}",
         "-F", f"type={media_type}",
-        "-F", f"file=@{file_path}"
+        "-F", format_curl_file_arg(file_path)
     ]
     if args.caption:
         curl_cmd.extend(["-F", f"caption={args.caption}"])
@@ -794,7 +824,7 @@ def cmd_profile_picture_set(args):
         "curl", "-s", "-X", "POST", endpoint,
         "-H", f"X-API-Key: {api_key}",
         "-H", f"Authorization: Bearer {api_key}",
-        "-F", f"file=@{file_path}"
+        "-F", format_curl_file_arg(file_path)
     ]
     if args.jid:
         curl_cmd.extend(["-F", f"jid={normalize_jid(args.jid)}"])
@@ -925,7 +955,7 @@ def cmd_status_send_media(args):
         "-H", f"X-API-Key: {api_key}",
         "-H", f"Authorization: Bearer {api_key}",
         "-F", f"type={media_type}",
-        "-F", f"file=@{file_path}"
+        "-F", format_curl_file_arg(file_path)
     ]
     if args.caption:
         curl_cmd.extend(["-F", f"caption={args.caption}", "-F", f"text={args.caption}"])

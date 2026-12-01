@@ -22,10 +22,14 @@ python3 skills/whatsmeow/scripts/wa_tool.py send-media \
 ```
 
 Supported Media Types (`--type`):
-- `document`: PDF, Excel (.xlsx), Word (.docx), CSV, ZIP, TXT.
+- `document`: PDF, Excel (`.xlsx`, `.xls`), Word (`.docx`), CSV (`.csv`), ZIP, TXT.
 - `image`: PNG, JPG, WebP.
 - `audio`: MP3, OGG, M4A, WAV.
 - `video`: MP4, MKV.
+
+Spreadsheet & Document MIME Safety Rules:
+- `wa_tool.py` automatically resolves explicit MIME types via `;type=<mime>` on multipart uploads (`.xlsx` -> `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`, `.xls` -> `application/vnd.ms-excel`, `.csv` -> `text/csv`) so recipients do not receive `.xlsx` OOXML containers mislabeled as generic `application/octet-stream` / ZIP.
+- Always use clean lowercase extensions (e.g. `.xlsx`), keep `--type "document"`, and ensure workbook writers (`openpyxl`, `pandas`, `xlsxwriter`) are flushed/closed cleanly before calling `send-media`.
 
 ---
 

@@ -203,6 +203,56 @@ impl ExperienceConsolidator {
         "when", "then", "into", "only", "must", "use", "using", "not", "are", "was", "were",
     ];
 
+    /// Mendeteksi apakah teks hanya berupa template/placeholder kosong yang tidak layak disimpan
+    /// ke Experience Library (mis. `<solusi perbaikan>`, `<solusi>`, `TBD`, `N/A`).
+    pub fn is_placeholder_text(text: &str) -> bool {
+        let t = text.trim();
+        if t.is_empty() {
+            return true;
+        }
+        let lower = t.to_lowercase();
+        if (t.starts_with('<') && t.ends_with('>') && t.len() <= 80 && !t.contains('\n'))
+            || lower.contains("<solusi")
+            || lower.contains("<pelajaran")
+            || lower.contains("<pemicu")
+            || lower.contains("<isi_")
+            || lower.contains("<isi ")
+            || lower.contains("<ganti_")
+            || lower.contains("<replace_")
+            || lower.starts_with("jelaskan_akar_masalah")
+            || lower == "isi_solusi_nyata"
+        {
+            return true;
+        }
+        matches!(
+            lower.as_str(),
+            "tbd" | "todo" | "n/a" | "none" | "placeholder" | "..." | "-" | "solusi perbaikan"
+        )
+    }
+
+    /// Memvalidasi payload pengalaman baru agar placeholder/template tidak masuk ke database.
+    pub fn validate_new_record(rec: &NewExperienceRecord) -> Result<(), String> {
+        if Self::is_placeholder_text(&rec.cue) {
+            return Err(format!(
+                "Field `--cue` tidak valid (masih kosong atau placeholder: `{}`). Isi kondisi pemicu masalah yang spesifik.",
+                rec.cue.trim()
+            ));
+        }
+        if Self::is_placeholder_text(&rec.lesson) {
+            return Err(format!(
+                "Field `--lesson` tidak valid (masih kosong atau placeholder: `{}`). Isi akar masalah dan solusi perbaikan nyata, bukan template `<solusi ...>`.",
+                rec.lesson.trim()
+            ));
+        }
+        if Self::is_placeholder_text(&rec.evidence) {
+            return Err(format!(
+                "Field `--evidence` tidak valid (masih kosong atau placeholder: `{}`). Sertakan bukti verifikasi atau ID eksekusi nyata.",
+                rec.evidence.trim()
+            ));
+        }
+        Ok(())
+    }
+
     /// Mengekstrak token bermakna (non-stopword, panjang >= 3) dari teks.
     pub fn significant_tokens(text: &str) -> BTreeSet<String> {
         text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
@@ -258,10 +308,16 @@ impl ExperienceConsolidator {
         new_rec: &NewExperienceRecord,
         existing: &'a [ExperienceRecord],
     ) -> Option<&'a ExperienceRecord> {
+        if Self::is_placeholder_text(&new_rec.cue) || Self::is_placeholder_text(&new_rec.lesson) {
+            return None;
+        }
         let target_domain = new_rec.domain.trim().to_lowercase();
         let mut best: Option<(&ExperienceRecord, f64)> = None;
         for rec in existing {
-            if rec.consolidated_into.is_some() {
+            if rec.consolidated_into.is_some()
+                || Self::is_placeholder_text(&rec.cue)
+                || Self::is_placeholder_text(&rec.lesson)
+            {
                 continue;
             }
             if rec.domain.trim().to_lowercase() != target_domain {
@@ -286,7 +342,11 @@ impl ExperienceConsolidator {
         let q_tokens = Self::significant_tokens(query);
         let mut scored: Vec<(f64, &ExperienceRecord)> = records
             .iter()
-            .filter(|r| r.consolidated_into.is_none())
+            .filter(|r| {
+                r.consolidated_into.is_none()
+                    && !Self::is_placeholder_text(&r.cue)
+                    && !Self::is_placeholder_text(&r.lesson)
+            })
             .filter_map(|r| {
                 let mut r_tokens = Self::significant_tokens(&r.cue);
                 r_tokens.extend(Self::significant_tokens(&r.lesson));
@@ -315,7 +375,11 @@ impl ExperienceConsolidator {
     pub fn analyze_distillation(records: &[ExperienceRecord]) -> ExperienceDistillSummary {
         let active: Vec<&ExperienceRecord> = records
             .iter()
-            .filter(|r| r.consolidated_into.is_none())
+            .filter(|r| {
+                r.consolidated_into.is_none()
+                    && !Self::is_placeholder_text(&r.cue)
+                    && !Self::is_placeholder_text(&r.lesson)
+            })
             .collect();
 
         let mut by_domain: BTreeMap<String, Vec<&ExperienceRecord>> = BTreeMap::new();
@@ -516,5 +580,68 @@ mod tests {
             2,
         );
         assert_eq!(ranked[0].id, "exp_1");
+    }
+
+    #[test]
+    fn test_experience_consolidator_rejects_and_filters_placeholders() {
+        assert!(ExperienceConsolidator::is_placeholder_text("<solusi perbaikan>"));
+        assert!(ExperienceConsolidator::is_placeholder_text("<solusi>"));
+        assert!(ExperienceConsolidator::is_placeholder_text("  TBD  "));
+        assert!(ExperienceConsolidator::is_placeholder_text("JELASKAN_AKAR_MASALAH_DAN_SOLUSI_VERIFIED"));
+        assert!(!ExperienceConsolidator::is_placeholder_text(
+            "Tambahkan MIME ;type= pada curl upload .xlsx di wa_tool.py"
+        ));
+
+        let bad = NewExperienceRecord {
+            domain: "system".to_string(),
+            cue: "Cron job gagal: exit 1".to_string(),
+            lesson: "<solusi perbaikan>".to_string(),
+            evidence: "Tercatat di run #685".to_string(),
+            confidence: Some(0.9),
+            task_id: None,
+        };
+        assert!(ExperienceConsolidator::validate_new_record(&bad).is_err());
+
+        let dirty1 = ExperienceRecord::new(
+            "exp_dirty_1",
+            "system",
+            "Job A gagal: timeout",
+            "<solusi perbaikan>",
+            "Run #1",
+            0.9,
+            None,
+            100,
+        );
+        let dirty2 = ExperienceRecord::new(
+            "exp_dirty_2",
+            "system",
+            "Job B gagal: timeout",
+            "<solusi perbaikan>",
+            "Run #2",
+            0.9,
+            None,
+            200,
+        );
+        let clean = ExperienceRecord::new(
+            "exp_clean_1",
+            "system",
+            "Job C timeout saat curl",
+            "Set --max-time 25 dan retry 2x pada curl endpoint",
+            "Run #3",
+            0.95,
+            None,
+            300,
+        );
+
+        let all = vec![dirty1, dirty2, clean];
+        assert!(ExperienceConsolidator::find_subsuming_record(&bad, &all).is_none());
+
+        let summary = ExperienceConsolidator::analyze_distillation(&all);
+        assert_eq!(summary.total_active_before, 1);
+        assert_eq!(summary.clusters_found, 0);
+
+        let ranked = ExperienceConsolidator::rank_relevant_records("Job timeout curl", &all, 5);
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].id, "exp_clean_1");
     }
 }
