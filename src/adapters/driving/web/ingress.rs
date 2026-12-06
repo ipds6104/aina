@@ -345,6 +345,16 @@ pub fn parse_whatsmeow_message(
         .unwrap_or(&chat_jid)
         .to_string();
 
+    let sender_alt_jid = root
+        .get("sender_alt")
+        .or_else(|| root.get("phone_number"))
+        .or_else(|| val.get("sender_alt"))
+        .or_else(|| val.get("phone_number"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.contains('@') && *s != sender_jid)
+        .map(ToString::to_string);
+
     let sender_name = root
         .get("push_name")
         .or_else(|| root.get("sender_name"))
@@ -562,6 +572,7 @@ pub fn parse_whatsmeow_message(
         sender: Sender {
             jid: sender_jid,
             name: sender_name,
+            alt_jid: sender_alt_jid,
         },
         text,
         timestamp,
@@ -574,5 +585,34 @@ pub fn parse_whatsmeow_message(
         media_type,
         media_path: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_whatsmeow_message;
+    use crate::core::domain::ChatType;
+
+    #[test]
+    fn parse_whatsmeow_group_webhook_captures_sender_alt_jid() {
+        let payload = serde_json::json!({
+            "id": "MSG_GRP_ALT_1",
+            "chat_jid": "12036300112233@g.us",
+            "sender": "87097809592405@lid",
+            "sender_alt": "6289625345646@s.whatsapp.net",
+            "push_name": "Ihza Fikri",
+            "text": "@Aina cek progres dong",
+            "timestamp": 1796000000
+        });
+
+        let msg = parse_whatsmeow_message(&payload, None, Some("628982157341@s.whatsapp.net"), None, None)
+            .expect("Group webhook payload must parse");
+        assert_eq!(msg.chat_type, ChatType::Group);
+        assert_eq!(msg.sender.jid, "87097809592405@lid");
+        assert_eq!(msg.sender.alt_jid.as_deref(), Some("6289625345646@s.whatsapp.net"));
+        assert_eq!(
+            msg.sender.lid_phone_alias_pair(),
+            Some(("87097809592405@lid", "6289625345646@s.whatsapp.net"))
+        );
+    }
 }
 

@@ -146,6 +146,26 @@ impl SessionStorePort for SqliteSessionStore {
         session::reject_user_claim(&conn, sender_jid, reason, rejected_by)
     }
 
+    async fn resolve_canonical_jid(&self, jid: &str) -> anyhow::Result<String> {
+        let conn = self.conn.lock().await;
+        session::resolve_canonical_jid(&conn, jid)
+    }
+
+    async fn link_jid_alias(
+        &self,
+        alias_jid: &str,
+        canonical_jid: &str,
+        source: &str,
+    ) -> anyhow::Result<()> {
+        let conn = self.conn.lock().await;
+        session::link_jid_alias(&conn, alias_jid, canonical_jid, source)
+    }
+
+    async fn list_identity_jids(&self, jid: &str) -> anyhow::Result<Vec<String>> {
+        let conn = self.conn.lock().await;
+        session::list_identity_jids(&conn, jid)
+    }
+
     async fn create_scheduled_task(&self, task: &NewScheduledTask) -> anyhow::Result<i64> {
         let conn = self.conn.lock().await;
         scheduler::create_scheduled_task(&conn, task)
@@ -1035,6 +1055,58 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_jid_alias_unifies_profile_callsign_groups_and_recall() {
+        let dir = std::env::temp_dir().join(format!("aina_test_alias_{}", rand::random::<u32>()));
+        let db_file = dir.join("test_alias.db");
+        let store = SqliteSessionStore::new(&db_file).unwrap();
+
+        let pn_jid = "6285750055399@s.whatsapp.net";
+        let lid_jid = "204483476861062@lid";
+        let group_jid = "12036300998877@g.us";
+
+        let profile = UserProfile {
+            sender_jid: pn_jid.to_string(),
+            name: Some("Syarifah Apriani".to_string()),
+            preferred_callsign: Some("Kak Ani".to_string()),
+            role: Some("Ketua Tim Produksi".to_string()),
+            authority_level: "staff".to_string(),
+            verification_status: "VERIFIED".to_string(),
+            ..Default::default()
+        };
+        store.save_user_profile(&profile).await.unwrap();
+        store.link_jid_alias(lid_jid, pn_jid, "whatsmeow_sender_alt").await.unwrap();
+        store.record_group_membership(group_jid, lid_jid, Some("Syarifah"), Some("member")).await.unwrap();
+        store.record_message(group_jid, lid_jid, "Laporan produksi bulan Desember sudah siap", false).await.unwrap();
+
+        // Lookup by @lid resolves seamlessly to the canonical PN profile & callsign
+        assert_eq!(store.resolve_canonical_jid(lid_jid).await.unwrap(), pn_jid);
+        let via_lid = store.get_user_profile(lid_jid).await.unwrap().expect("alias must resolve profile");
+        assert_eq!(via_lid.sender_jid, pn_jid);
+        assert_eq!(via_lid.resolved_callsign(), Some("Kak Ani"));
+
+        // Saving through @lid updates canonical row instead of creating a duplicate split row
+        let mut updated = via_lid.clone();
+        updated.sender_jid = lid_jid.to_string();
+        updated.notes = Some("Preferensi: Kak Ani".to_string());
+        store.save_user_profile(&updated).await.unwrap();
+        let identity_jids = store.list_identity_jids(lid_jid).await.unwrap();
+        assert!(identity_jids.contains(&pn_jid.to_string()));
+        assert!(identity_jids.contains(&lid_jid.to_string()));
+
+        // Group memberships and cross-channel search expand across @lid <-> @s.whatsapp.net
+        let groups_via_pn = store.get_user_groups(pn_jid).await.unwrap();
+        assert_eq!(groups_via_pn, vec![group_jid.to_string()]);
+        let recalled = store
+            .search_message_history(pn_jid, Some(pn_jid), "produksi Desember", 5)
+            .await
+            .unwrap();
+        assert_eq!(recalled.len(), 1);
+        assert!(recalled[0].text.contains("Laporan produksi"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

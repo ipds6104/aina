@@ -71,6 +71,7 @@ pub fn init_schema(conn: &Connection) -> anyhow::Result<()> {
         "CREATE TABLE IF NOT EXISTS user_profiles (
             sender_jid TEXT PRIMARY KEY,
             name TEXT,
+            preferred_callsign TEXT,
             role TEXT,
             authority_level TEXT NOT NULL DEFAULT 'guest',
             notes TEXT,
@@ -108,6 +109,25 @@ pub fn init_schema(conn: &Connection) -> anyhow::Result<()> {
     let _ = conn.execute("ALTER TABLE user_profiles ADD COLUMN verified_at_epoch INTEGER", []);
     let _ = conn.execute("ALTER TABLE user_profiles ADD COLUMN verified_by TEXT", []);
     let _ = conn.execute("ALTER TABLE user_profiles ADD COLUMN verification_notes TEXT", []);
+    let _ = conn.execute("ALTER TABLE user_profiles ADD COLUMN preferred_callsign TEXT", []);
+
+    // Canonical identity alias table: bridges WhatsApp @lid (group) and @s.whatsapp.net (DM) JIDs
+    // onto a single canonical user_profiles row so callsign, role, and authority never drift.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS user_jid_aliases (
+            alias_jid TEXT PRIMARY KEY,
+            canonical_jid TEXT NOT NULL,
+            source TEXT NOT NULL DEFAULT 'auto',
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )",
+        [],
+    )?;
+
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_user_jid_aliases_canonical
+         ON user_jid_aliases(canonical_jid)",
+        [],
+    )?;
 
     conn.execute(
         "CREATE TABLE IF NOT EXISTS scheduled_tasks (

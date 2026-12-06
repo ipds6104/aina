@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 pub struct UserProfile {
     pub sender_jid: String,
     pub name: Option<String>,
+    #[serde(default)]
+    pub preferred_callsign: Option<String>,
     pub role: Option<String>,
     pub authority_level: String, // "admin", "atasan", "staff", "guest"
     pub notes: Option<String>,
@@ -47,6 +49,7 @@ impl Default for UserProfile {
         Self {
             sender_jid: String::new(),
             name: None,
+            preferred_callsign: None,
             role: None,
             authority_level: "guest".to_string(),
             notes: None,
@@ -84,6 +87,7 @@ impl UserProfile {
         Self {
             sender_jid,
             name,
+            preferred_callsign: None,
             role,
             authority_level,
             notes,
@@ -102,6 +106,14 @@ impl UserProfile {
             verified_by: None,
             verification_notes: None,
         }
+    }
+
+    /// Returns the trimmed explicit callsign if configured and non-empty.
+    pub fn resolved_callsign(&self) -> Option<&str> {
+        self.preferred_callsign
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     }
 }
 
@@ -202,6 +214,26 @@ pub trait SessionStorePort: Send + Sync {
 
     /// Rejects an unconfirmed identity claim (e.g. impersonation attempt), locking status to REJECTED.
     async fn reject_user_claim(&self, sender_jid: &str, reason: &str, rejected_by: &str) -> anyhow::Result<()>;
+
+    /// Resolves an alias JID (e.g. WhatsApp `@lid`) to its canonical JID (e.g. `@s.whatsapp.net`).
+    async fn resolve_canonical_jid(&self, jid: &str) -> anyhow::Result<String> {
+        Ok(jid.to_string())
+    }
+
+    /// Links an alias JID (such as `@lid`) to a canonical JID (such as `@s.whatsapp.net`).
+    async fn link_jid_alias(
+        &self,
+        _alias_jid: &str,
+        _canonical_jid: &str,
+        _source: &str,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    /// Lists all JIDs (canonical + registered aliases) belonging to the same identity.
+    async fn list_identity_jids(&self, jid: &str) -> anyhow::Result<Vec<String>> {
+        Ok(vec![jid.to_string()])
+    }
 
     /// Creates a new scheduled task in the database and returns its assigned ID.
     async fn create_scheduled_task(&self, task: &crate::core::domain::NewScheduledTask) -> anyhow::Result<i64>;

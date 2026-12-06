@@ -131,6 +131,13 @@ impl ProcessIncomingMessageUseCase {
                     .record_message(&msg.chat_jid, &msg.sender.jid, &record_text, false)
                     .await?;
 
+                if let Some((alias_jid, canonical_jid)) = msg.sender.lid_phone_alias_pair() {
+                    let _ = self
+                        .session_store
+                        .link_jid_alias(alias_jid, canonical_jid, "whatsmeow_sender_alt")
+                        .await;
+                }
+
                 if msg.chat_type == ChatType::Group {
                     let _ = self.session_store.record_group_membership(
                         &msg.chat_jid,
@@ -143,7 +150,12 @@ impl ProcessIncomingMessageUseCase {
                 if let Some(ref name) = msg.sender.name {
                     let clean_name = name.trim();
                     if !clean_name.is_empty() {
-                        let existing = self.session_store.get_user_profile(&msg.sender.jid).await.ok().flatten();
+                        let canonical_jid = self
+                            .session_store
+                            .resolve_canonical_jid(&msg.sender.jid)
+                            .await
+                            .unwrap_or_else(|_| msg.sender.jid.clone());
+                        let existing = self.session_store.get_user_profile(&canonical_jid).await.ok().flatten();
                         match existing {
                             Some(mut p) => {
                                 if p.name.as_deref().unwrap_or("").trim().is_empty() {
@@ -159,7 +171,7 @@ impl ProcessIncomingMessageUseCase {
                                     ("guest".to_string(), Some("Anggota Grup".to_string()))
                                 };
                                 let new_profile = crate::core::ports::UserProfile {
-                                    sender_jid: msg.sender.jid.clone(),
+                                    sender_jid: canonical_jid,
                                     name: Some(clean_name.to_string()),
                                     role,
                                     authority_level,
@@ -199,16 +211,30 @@ impl ProcessIncomingMessageUseCase {
             }
             GatekeeperDecision::Respond { reason } => {
                 // Phase 19 Layer 2: Authority-aware pre-LLM ingress rate limiter (ADR-018)
+                if let Some((alias_jid, canonical_jid)) = msg.sender.lid_phone_alias_pair() {
+                    let _ = self
+                        .session_store
+                        .link_jid_alias(alias_jid, canonical_jid, "whatsmeow_sender_alt")
+                        .await;
+                }
+                let canonical_sender_jid = self
+                    .session_store
+                    .resolve_canonical_jid(&msg.sender.jid)
+                    .await
+                    .unwrap_or_else(|_| msg.sender.jid.clone());
                 let sender_authority = if crate::core::domain::capability::is_admin_identity(
                     self.persona_engine.admin_jid(),
                     &msg.sender.jid,
+                ) || crate::core::domain::capability::is_admin_identity(
+                    self.persona_engine.admin_jid(),
+                    &canonical_sender_jid,
                 ) {
                     Authority::Admin
                 } else if let Ok(Some(profile)) =
-                    self.session_store.get_user_profile(&msg.sender.jid).await
+                    self.session_store.get_user_profile(&canonical_sender_jid).await
                 {
                     context_preparer::resolve_authority(
-                        &msg.sender.jid,
+                        &canonical_sender_jid,
                         self.persona_engine.admin_jid(),
                         &profile.authority_level,
                     )
@@ -743,6 +769,7 @@ mod tests {
             sender: Sender {
                 jid: "628111222333@s.whatsapp.net".to_string(),
                 name: Some("Rekan Kerja".to_string()),
+                alt_jid: None,
             },
             text: "@Aina tolong periksa deadline dokumen ini".to_string(),
             timestamp: 1790335800,
@@ -831,6 +858,7 @@ mod tests {
             sender: Sender {
                 jid: "6289625345646@s.whatsapp.net".to_string(),
                 name: Some("Ihza Karunia".to_string()),
+                alt_jid: None,
             },
             text: "Aina tolong periksa deadline dokumen ini".to_string(),
             timestamp: 1790335800,
@@ -957,6 +985,7 @@ mod tests {
                 sender: Sender {
                     jid: guest_jid.to_string(),
                     name: Some("Guest Spammer".to_string()),
+                    alt_jid: None,
                 },
                 text: format!("Halo tanya dong #{}", i),
                 timestamp: 1_790_335_800,
@@ -1025,6 +1054,7 @@ mod tests {
                 sender: Sender {
                     jid: admin_jid.to_string(),
                     name: Some("Admin".to_string()),
+                    alt_jid: None,
                 },
                 text: format!("Cek status sistem #{}", i),
                 timestamp: 1_790_335_800,

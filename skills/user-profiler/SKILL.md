@@ -58,7 +58,11 @@ Jika lawan bicara memperkenalkan diri atau meminta panggilan tertentu di chat:
      - Catat insiden keamanan ke audit log.
 3. **Penyimpanan Permanen di SQLite**:
    ```bash
-   aina user set <sender_jid> --name "<Nama_Klaim>" --role "<Peran_Klaim>" --notes "<Preferensi_Gaya_Bicara>"
+   aina user set <sender_jid> --name "<Nama_Lengkap>" --callsign "<Panggilan_Wajib>" --role "<Peran_Klaim>" --notes "<Preferensi_Gaya_Bicara>"
+   ```
+   Untuk menautkan identitas WhatsApp grup (`@lid`) dan DM (`@s.whatsapp.net`) ke satu profil kanonik yang sama:
+   ```bash
+   aina user alias <alias_lid_jid> <canonical_phone_jid>
    ```
 
 ### SOP 3: Protokol Progressive Trust & Verifikasi Identitas Resmi (3-Tier Model)

@@ -421,7 +421,7 @@ fn emit_denied(
             cap.authority.as_str().to_uppercase(),
             human_reason,
             if escalation {
-                "\n\nSilakan sampaikan ke Bg Ihza (Admin/Companion) untuk diputuskan."
+                "\n\nSilakan sampaikan ke Admin / Companion untuk diputuskan."
             } else {
                 ""
             }

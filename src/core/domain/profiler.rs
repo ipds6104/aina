@@ -94,39 +94,55 @@ impl AutonomousProfiler {
             }
         }
 
-        // 3. Detect Role & Department / Organization (including leadership / atasan indicators):
-        // Patterns: "saya kepala [X]", "saya kabag [X]", "saya pimpinan [X]", "saya staf [X]", "tim [X]", etc.
-        let role_triggers = [
+        // 3. Detect Role & Department / Organization:
+        // Require explicit first-person self-declaration ("saya ...", "aku ...", "gue ...")
+        // so casual references to other teams ("tim neraca kk fira", "bagian monitoring")
+        // never pollute the sender's profile notes or role.
+        let explicit_first_person_role_triggers = [
             "saya kepala bagian ",
             "saya kepala seksi ",
             "saya kepala dinas ",
             "saya kepala bps ",
             "saya kepala ",
             "saya kabag ",
+            "saya kasubbag ",
             "saya pimpinan ",
             "saya ketua ",
             "saya direktur ",
-            "kepala bagian ",
-            "kepala seksi ",
-            "kepala dinas ",
-            "kepala ",
-            "kabag ",
             "saya staf ",
             "saya bagian ",
             "saya divisi ",
             "saya tim ",
             "saya seksi ",
+            "saya dari ",
+            "aku staf ",
+            "aku dari ",
+            "aku tim ",
+            "gue dari ",
+            "gw dari ",
+        ];
+        // Bare appositive role triggers (e.g. "Kenalkan saya Budi, staf IPDS BPS"
+        // or "perkenalkan saya Hendra Kusuma dari tim IPDS") are ONLY permitted when a
+        // self-introduction name/callsign was already detected in the same message.
+        let appositive_role_triggers = [
+            "kepala bagian ",
+            "kepala seksi ",
+            "kepala dinas ",
             "staf bagian ",
             "staf seksi ",
             "staf divisi ",
             "staf ",
+            "dari tim ",
+            "dari bagian ",
+            "dari divisi ",
+            "dari seksi ",
+            "tim ",
             "bagian ",
             "divisi ",
             "seksi ",
-            "tim ",
-            "saya dari ",
         ];
-        for trigger in &role_triggers {
+        let mut matched_role = false;
+        for trigger in &explicit_first_person_role_triggers {
             if let Some(idx) = lower.find(trigger) {
                 let remainder = &trimmed[idx + trigger.len()..];
                 let extracted = remainder
@@ -139,7 +155,26 @@ impl AutonomousProfiler {
                     let formatted_role = format_title_case(&clean_role);
                     info.role = Some(formatted_role);
                     detected = true;
+                    matched_role = true;
                     break;
+                }
+            }
+        }
+        if !matched_role && detected {
+            for trigger in &appositive_role_triggers {
+                if let Some(idx) = lower.find(trigger) {
+                    let remainder = &trimmed[idx + trigger.len()..];
+                    let extracted = remainder
+                        .split(&[',', '.', ';', '!', '\n'][..])
+                        .next()
+                        .unwrap_or(remainder)
+                        .trim();
+                    let clean_role = clean_extracted_role(extracted);
+                    if !clean_role.is_empty() && clean_role.len() >= 3 && clean_role.len() <= 60 {
+                        let formatted_role = format_title_case(&clean_role);
+                        info.role = Some(formatted_role);
+                        break;
+                    }
                 }
             }
         }
@@ -194,6 +229,12 @@ impl AutonomousProfiler {
                 if updated.name.is_none() {
                     updated.name = Some(new_name.clone());
                 }
+                // Populate explicit preferred_callsign only if not yet set on a verified profile
+                if let Some(ref callsign) = extracted.callsign {
+                    if updated.preferred_callsign.as_deref().unwrap_or("").trim().is_empty() {
+                        updated.preferred_callsign = Some(callsign.clone());
+                    }
+                }
             } else {
                 // Unconfirmed user: allow conversational address while keeping status UNCONFIRMED
                 if existing.name.as_deref().unwrap_or("").trim().is_empty()
@@ -202,6 +243,9 @@ impl AutonomousProfiler {
                     || extracted.callsign.is_some()
                 {
                     updated.name = Some(new_name.clone());
+                }
+                if let Some(ref callsign) = extracted.callsign {
+                    updated.preferred_callsign = Some(callsign.clone());
                 }
                 if updated.verification_status != "TENTATIVE" && updated.verification_status != "VERIFIED" {
                     updated.verification_status = "UNCONFIRMED".to_string();
@@ -237,16 +281,18 @@ impl AutonomousProfiler {
             }
         }
 
-        // 3. Append notes
-        if let Some(ref extra_notes) = extracted.notes {
-            match updated.notes.as_ref() {
-                Some(existing_notes) if !existing_notes.trim().is_empty() => {
-                    if !existing_notes.contains(extra_notes) {
-                        updated.notes = Some(format!("{}; {}", existing_notes.trim(), extra_notes));
+        // 3. Append notes (skip auto-appending noisy extracted notes onto already VERIFIED profiles)
+        if existing.verification_status != "VERIFIED" {
+            if let Some(ref extra_notes) = extracted.notes {
+                match updated.notes.as_ref() {
+                    Some(existing_notes) if !existing_notes.trim().is_empty() => {
+                        if !existing_notes.contains(extra_notes) {
+                            updated.notes = Some(format!("{}; {}", existing_notes.trim(), extra_notes));
+                        }
                     }
-                }
-                _ => {
-                    updated.notes = Some(extra_notes.clone());
+                    _ => {
+                        updated.notes = Some(extra_notes.clone());
+                    }
                 }
             }
         }
@@ -496,5 +542,31 @@ mod tests {
         assert_eq!(merged.verification_status, "UNCONFIRMED");
         // Claim is stored
         assert_eq!(merged.claimed_role.as_deref(), Some("Kepala BPS Provinsi"));
+    }
+
+    #[test]
+    fn test_casual_third_party_team_mention_does_not_extract_role() {
+        let text = "Tolong cek data tim neraca kk fira dan bg listio sama bagian monitoring ya";
+        let res = AutonomousProfiler::extract_from_text(text);
+        assert!(res.is_none(), "Casual mention of another team must not mutate sender role");
+    }
+
+    #[test]
+    fn test_verified_profile_does_not_accumulate_noisy_notes() {
+        let verified = UserProfile {
+            sender_jid: "6285750055399@s.whatsapp.net".to_string(),
+            name: Some("Syarifah Apriani".to_string()),
+            preferred_callsign: None,
+            role: Some("Ketua Tim Produksi".to_string()),
+            authority_level: "staff".to_string(),
+            verification_status: "VERIFIED".to_string(),
+            notes: Some("Panggilan resmi: Kak Ani".to_string()),
+            ..Default::default()
+        };
+        let extracted = AutonomousProfiler::extract_from_text("Panggil aku Ani aja").unwrap();
+        let merged = AutonomousProfiler::merge_profile(&verified, &extracted);
+        assert_eq!(merged.name.as_deref(), Some("Syarifah Apriani"));
+        assert_eq!(merged.notes.as_deref(), Some("Panggilan resmi: Kak Ani"));
+        assert_eq!(merged.preferred_callsign.as_deref(), Some("Ani"));
     }
 }

@@ -165,6 +165,7 @@ mod tests {
             sender: Sender {
                 jid: "user456@s.whatsapp.net".to_string(),
                 name: Some("Owner".to_string()),
+                alt_jid: None,
             },
             text: text.to_string(),
             timestamp: 123456,
@@ -251,6 +252,7 @@ mod tests {
             sender: Sender {
                 jid: "user_debounce@s.whatsapp.net".to_string(),
                 name: Some("Debounce User".to_string()),
+                alt_jid: None,
             },
             text: text.to_string(),
             timestamp: 1000,

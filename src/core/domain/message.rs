@@ -6,10 +6,33 @@ pub enum ChatType {
     Group,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Sender {
     pub jid: String,
     pub name: Option<String>,
+    /// Optional alternate JID provided by the gateway (e.g. canonical `@s.whatsapp.net`
+    /// phone JID when the group event's primary `jid` is a WhatsApp `@lid`).
+    #[serde(default)]
+    pub alt_jid: Option<String>,
+}
+
+impl Sender {
+    /// Returns `(alias_jid, canonical_jid)` when `jid` and `alt_jid` form a valid
+    /// `@lid` <-> `@s.whatsapp.net` pair, preferring `@s.whatsapp.net` as canonical.
+    pub fn lid_phone_alias_pair(&self) -> Option<(&str, &str)> {
+        let alt = self.alt_jid.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+        let primary = self.jid.trim();
+        if primary.is_empty() || primary == alt {
+            return None;
+        }
+        if primary.ends_with("@lid") && alt.ends_with("@s.whatsapp.net") {
+            Some((primary, alt))
+        } else if alt.ends_with("@lid") && primary.ends_with("@s.whatsapp.net") {
+            Some((alt, primary))
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

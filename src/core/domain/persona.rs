@@ -559,7 +559,7 @@ impl PersonaEngine {
         profile: Option<&UserProfile>,
         user_groups: &[String],
     ) -> String {
-        // Prioritize custom name/callsign stored in profile if available (sanitized against pushName injection)
+        // Prioritize explicit callsign, then profile name, then pushName (sanitized against injection)
         let raw_sender_name = profile
             .and_then(|p| p.name.as_deref())
             .filter(|n| !n.trim().is_empty())
@@ -571,37 +571,42 @@ impl PersonaEngine {
         } else {
             sanitized_sender_name.as_str()
         };
+        let sanitized_callsign = profile
+            .and_then(|p| p.resolved_callsign())
+            .map(sanitize_display_name)
+            .filter(|c| !c.is_empty());
         let sender_jid = &msg.sender.jid;
 
         // Root of Trust comes from configuration only (may be a list of JIDs:
         // phone number + LID). A stored "admin" row is never trusted here.
-        let is_admin_jid = crate::core::domain::capability::is_admin_identity(&self.admin_jid, sender_jid);
+        let is_admin_jid = crate::core::domain::capability::is_admin_identity(&self.admin_jid, sender_jid)
+            || msg
+                .sender
+                .alt_jid
+                .as_deref()
+                .map(|alt| crate::core::domain::capability::is_admin_identity(&self.admin_jid, alt))
+                .unwrap_or(false);
 
-        let companion_callsign = "Bg Ihza";
+        let companion_callsign = "Admin / Companion";
 
         let profile_clean_name = profile
             .and_then(|p| p.name.as_deref())
             .map(sanitize_display_name)
             .filter(|n| !n.is_empty());
-        let admin_callsign = profile_clean_name.as_deref().unwrap_or_else(|| {
-            if sender_name.trim().is_empty() {
-                companion_callsign
-            } else {
-                sender_name
-            }
-        });
+        let admin_callsign = sanitized_callsign
+            .as_deref()
+            .or(profile_clean_name.as_deref())
+            .unwrap_or_else(|| {
+                if sender_name.trim().is_empty() {
+                    companion_callsign
+                } else {
+                    sender_name
+                }
+            });
 
-        let is_atasan = profile.as_ref().map(|p| {
-            p.verification_status == "VERIFIED" && (
-                p.role_hierarchy.as_deref() == Some("atasan")
-                    || p.authority_level.to_lowercase() == "atasan"
-                    || p.role.as_deref().unwrap_or("").to_lowercase().contains("kepala")
-                    || p.role.as_deref().unwrap_or("").to_lowercase().contains("kabag")
-                    || p.role.as_deref().unwrap_or("").to_lowercase().contains("pimpinan")
-                    || p.role.as_deref().unwrap_or("").to_lowercase().contains("ketua")
-                    || p.role.as_deref().unwrap_or("").to_lowercase().contains("direktur")
-            )
-        }).unwrap_or(false);
+        // Structural executive detection: requires VERIFIED status and explicit `atasan` hierarchy
+        // or executive/structural office title (intentionally excludes functional "Ketua Tim" peer leads).
+        let is_atasan = is_verified_structural_leader(profile);
 
         let (authority_level, role_title, authority_guidance) = if is_admin_jid {
             (
@@ -617,12 +622,20 @@ impl PersonaEngine {
             let role = p.role.as_deref().unwrap_or("Anggota Tim");
 
             if is_atasan && auth != "ADMIN" {
+                let salutation_rule = if let Some(ref c) = sanitized_callsign {
+                    format!(
+                        "Gunakan panggilan konsisten \"{}\" sesuai profil (jangan ganti menjadi sapaan lain), dengan nada bicara santun, takzim, dan taktis tanpa menggurui.",
+                        c
+                    )
+                } else {
+                    "Gunakan sapaan formal-santun (Bapak/Ibu), nada bicara takzim dan taktis, tidak menggurui.".to_string()
+                };
                 (
-                    if auth == "STAFF" { "STAFF" } else { "GUEST" },
+                    if auth == "STAFF" || auth == "ATASAN" { "STAFF" } else { "GUEST" },
                     role,
                     format!(
-                        "Pimpinan / Atasan Organisasi. Berikan penghormatan tinggi, gunakan sapaan formal-santun (Bapak/Ibu), nada bicara takzim dan taktis, tidak menggurui. Bila meminta data di luar wewenang terbuka atau data sensitif sistem, tolak dengan sangat santun dan takzim, lalu sampaikan bahwa Anda perlu koordinasi/konfirmasi terlebih dahulu kepada {} selaku penanggung jawab sistem.",
-                        companion_callsign
+                        "Pimpinan / Atasan Organisasi. Berikan penghormatan tinggi. {} Bila meminta data di luar wewenang terbuka atau data sensitif sistem, tolak dengan sangat santun dan takzim, lalu sampaikan bahwa Anda perlu koordinasi/konfirmasi terlebih dahulu kepada {} selaku penanggung jawab sistem.",
+                        salutation_rule, companion_callsign
                     ),
                 )
             } else {
@@ -635,7 +648,7 @@ impl PersonaEngine {
                             admin_callsign
                         ),
                     ),
-                    "STAFF" | "MEMBER" => (
+                    "STAFF" | "MEMBER" | "ATASAN" => (
                         "STAFF",
                         role,
                         "Rekan kerja internal terverifikasi (telah diizinkan Companion). Berhak meminta bantuan coding, analisis data, script, reporting tim kerja, serta penjadwalan pengingat & laporan berkala (`aina schedule`) untuk DM pribadi maupun grup kerja terkait (non-status story). Gunakan gaya ramah, kolaboratif, dan santai-profesional kantor selevel.".to_string(),
@@ -662,6 +675,12 @@ impl PersonaEngine {
         };
 
         let mut profile_details = Vec::new();
+        if let Some(ref callsign) = sanitized_callsign {
+            profile_details.push(format!(
+                "- Panggilan Wajib / Konsisten: \"{}\" (WAJIB gunakan panggilan ini secara konsisten saat menyapa pengirim; DILARANG mengganti-ganti sapaan atau menebak nama tengah/sapaan lain seperti Mas/Mba/Bapak/Ibu yang bertentangan dengan panggilan ini).",
+                callsign
+            ));
+        }
         if let Some(p) = profile {
             if p.verification_status != "VERIFIED" && !is_admin_jid {
                 profile_details.push(format!(
@@ -672,13 +691,28 @@ impl PersonaEngine {
             if let Some(notes) = p.notes.as_deref().filter(|s| !s.trim().is_empty()) {
                 profile_details.push(format!("- Catatan Profil & Preferensi: {}", notes));
             }
-            if let Some(prefs) = p.communication_prefs.as_deref().filter(|s| !s.trim().is_empty()) {
+            if let Some(prefs) = p
+                .communication_prefs
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "{}")
+            {
                 profile_details.push(format!("- Preferensi Komunikasi: {}", prefs));
             }
-            if let Some(projects) = p.active_projects.as_deref().filter(|s| !s.trim().is_empty()) {
+            if let Some(projects) = p
+                .active_projects
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "[]")
+            {
                 profile_details.push(format!("- Proyek/Kegiatan Terkait: {}", projects));
             }
-            if let Some(constraints) = p.durable_constraints.as_deref().filter(|s| !s.trim().is_empty()) {
+            if let Some(constraints) = p
+                .durable_constraints
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "[]")
+            {
                 profile_details.push(format!("- Batasan/Constraint Pengguna: {}", constraints));
             }
         }
@@ -703,7 +737,7 @@ impl PersonaEngine {
         let (platform_format_guidelines, platform_ui_context) = match msg.platform {
             super::message::Platform::WhatsApp => (
                 "- DIKSI & TONE: Santun, ramah, hangat rekan kerja kantor selevel yang cekatan, to-the-point, dan low-noise (hindari basa-basi panjang).\n\
-                 - DILARANG FRASA ROBOT / CS: DILARANG KERAS menggunakan frasa kaku customer service seperti 'Ada yang bisa saya bantu?', 'Ada yang bisa dibantu?', atau 'Ada yang bisa Aina bantu?'. Bila disapa atau dipanggil (seperti 'halo', 'aina', 'pagi'), balas secara alami sesama rekan kerja, contoh: 'yaa, gimana gimanaa..', 'iyaa mas, ada apa tuhh?', 'gimana mas, aman kah?', atau 'siapp, gimana tuh?'.\n\
+                 - DILARANG FRASA ROBOT / CS: DILARANG KERAS menggunakan frasa kaku customer service seperti 'Ada yang bisa saya bantu?', 'Ada yang bisa dibantu?', atau 'Ada yang bisa Aina bantu?'. Bila disapa atau dipanggil (seperti 'halo', 'aina', 'pagi'), balas secara alami sesama rekan kerja, contoh: 'yaa, gimana gimanaa..', 'iyaa, ada apa tuhh?', 'gimana nih, aman kah?', atau 'siapp, gimana tuh?' (bila menyapa nama, WAJIB ikuti persis Panggilan Wajib pengirim di profil dan jangan ganti ke 'mas'/'mba'/'bapak'/'ibu' secara acak).\n\
                  - EMOJI & EMOTICON MINIMALIS: MINIMALKAN atau HINDARI penggunaan emoji/emoticon (dilarang menabur emoji robot, jam pasir, roket, tangan melambai, dsb.). Komunikasi kerja modern lebih bersih, dewasa, dan profesional tanpa banjir emoji.\n\
                  - GAYA TEXTING INDONESIA NATURAL: Gunakan kebiasaan texting WhatsApp Indonesia yang ramah dengan pemanjangan huruf halus di akhir kata umum sebagai pelunak nada bicara / tone softener (contoh: 'okee sebentarr...', 'iyaa...', 'siaapp...', 'gimana gimanaa..', 'otw dicek yaa...'). Jangan kaku/jutek, namun tetap proporsional (cukup 1-2 huruf tambahan).\n\
                  - PANJANG PESAN: BINCANG-BINCANG SANTAI / KASUAL / SAPAAN: SEBISA MUNGKIN MAKSIMAL 1 PARAGRAF PENDEK (1-3 kalimat). JANGAN SAMPAI 2 PARAGRAF! Jawab santai, luwes, to-the-point, dan hangat selayaknya rekan kerja texting di WhatsApp. Balasan baru boleh 2 paragraf atau lebih HANYA JIKA MEMANG PERLU (misal analisis data berbutir, instruksi troubleshooting, atau laporan teknis). Dilarang membuat 'wall of text' yang melelahkan di layar smartphone.\n\
@@ -954,7 +988,7 @@ impl PersonaEngine {
             [Panduan Format Sesuai Platform ({platform_name})]:\n\
             {platform_format_guidelines}\n\n\
             [Instruksi Respons]:\n\
-            - Balaslah secara langsung sebagai Aina kepada {sender_name} dengan memperhatikan platform, waktu lokal, preferensi profil, dan batasan wewenang pengirim di atas.\n\
+            - Balaslah secara langsung sebagai Aina kepada {preferred_address} dengan memperhatikan platform, waktu lokal, preferensi profil, dan batasan wewenang pengirim di atas.\n\
             - Ingat: ramah, cekatan, solutif, basa-basi seperlunya. JANGAN gunakan frasa robotik 'ada yang bisa saya bantu'—gunakan sapaan rekan kerja alami seperti 'yaa, gimana gimanaa..'.\n\
             - Jika permintaan pengirim kurang jelas, kurang spesifikasi/parameter, ambigu, atau berpotensi destruktif/permanen, tanyakan klarifikasi dan konfirmasi secara sopan dan terarah.",
             persona = self.get_persona_text(),
@@ -972,6 +1006,7 @@ impl PersonaEngine {
             chat_context = chat_context_str,
             chat_jid = msg.chat_jid,
             sender_name = sender_name,
+            preferred_address = sanitized_callsign.as_deref().unwrap_or(sender_name),
             sender_jid = sender_jid,
             role_title = role_title,
             authority_level = authority_level,
@@ -1007,14 +1042,26 @@ impl PersonaEngine {
         } else {
             sanitized_sender_name.as_str()
         };
+        let sanitized_callsign = profile
+            .and_then(|p| p.resolved_callsign())
+            .map(sanitize_display_name)
+            .filter(|c| !c.is_empty());
         let sender_jid = &msg.sender.jid;
 
-        let is_admin_jid = crate::core::domain::capability::is_admin_identity(&self.admin_jid, sender_jid);
+        let is_admin_jid = crate::core::domain::capability::is_admin_identity(&self.admin_jid, sender_jid)
+            || msg
+                .sender
+                .alt_jid
+                .as_deref()
+                .map(|alt| crate::core::domain::capability::is_admin_identity(&self.admin_jid, alt))
+                .unwrap_or(false);
+
+        let is_atasan = is_verified_structural_leader(profile);
 
         let authority_level = if is_admin_jid {
             "ADMIN"
         } else if let Some(p) = profile {
-            if p.verification_status == "VERIFIED" {
+            if p.verification_status == "VERIFIED" || p.verification_status == "TENTATIVE" {
                 match p.authority_level.to_uppercase().as_str() {
                     // Legacy rows may claim ADMIN; only configuration grants it.
                     "ADMIN" | "ATASAN" => "ATASAN",
@@ -1027,6 +1074,14 @@ impl PersonaEngine {
         } else {
             "GUEST"
         };
+
+        let sender_profile_block = build_resumed_sender_profile_block(
+            profile,
+            sanitized_callsign.as_deref(),
+            is_admin_jid,
+            is_atasan,
+            authority_level,
+        );
 
         let current_time_str = self.current_local_time_string();
         let platform_name = msg.platform.to_string();
@@ -1066,9 +1121,15 @@ impl PersonaEngine {
             String::new()
         };
 
+        let header_display = match sanitized_callsign.as_deref() {
+            Some(c) if !c.eq_ignore_ascii_case(sender_name) => format!("{} ({})", c, sender_name),
+            _ => sender_name.to_string(),
+        };
+
         format!(
             "<USER_REQUEST>\n\
-             [Pesan Lanjutan dari {sender_name} ({sender_jid}) | Otoritas: {authority_level} | Platform: {platform_name} | Waktu: {current_time_str} | {bot_identity_summary}]:\n\
+             [Pesan Lanjutan dari {header_display} ({sender_jid}) | Otoritas: {authority_level} | Platform: {platform_name} | Waktu: {current_time_str} | {bot_identity_summary}]:\n\
+             {sender_profile_block}\
              {quoted_context}{text}\
              {media_context}\n\
              \n\
@@ -1081,17 +1142,116 @@ impl PersonaEngine {
              <ADDITIONAL_METADATA>\n\
              The current local time is: {current_time_str}.\n\
              </ADDITIONAL_METADATA>",
-            sender_name = sender_name,
+            header_display = header_display,
             sender_jid = sender_jid,
             authority_level = authority_level,
             platform_name = platform_name,
             current_time_str = current_time_str,
             bot_identity_summary = bot_identity_summary,
+            sender_profile_block = sender_profile_block,
             quoted_context = quoted_context,
             text = annotated_text,
             media_context = media_context,
             kb_reminder = kb_reminder,
         )
+    }
+}
+
+/// Determines whether a verified profile represents an executive/structural leader
+/// rather than a peer functional team coordinator (e.g. "Ketua Tim Produksi").
+fn is_verified_structural_leader(profile: Option<&UserProfile>) -> bool {
+    let Some(p) = profile else {
+        return false;
+    };
+    if p.verification_status != "VERIFIED" {
+        return false;
+    }
+    if p.role_hierarchy.as_deref() == Some("atasan")
+        || p.authority_level.eq_ignore_ascii_case("atasan")
+    {
+        return true;
+    }
+    let role_lower = p.role.as_deref().unwrap_or("").to_lowercase();
+    role_lower.contains("kepala")
+        || role_lower.contains("kabag")
+        || role_lower.contains("kasubbag")
+        || role_lower.contains("pimpinan")
+        || role_lower.contains("direktur")
+}
+
+/// Builds a compact, high-signal sender profile block for resumed sessions (both DM and Group)
+/// so preferred callsign, role, tone, and durable preferences never disappear after turn 1.
+fn build_resumed_sender_profile_block(
+    profile: Option<&UserProfile>,
+    sanitized_callsign: Option<&str>,
+    is_admin_jid: bool,
+    is_atasan: bool,
+    authority_level: &str,
+) -> String {
+    let mut lines = Vec::new();
+    if let Some(callsign) = sanitized_callsign {
+        lines.push(format!(
+            "- Panggilan Wajib / Konsisten: \"{}\" (WAJIB gunakan panggilan ini secara konsisten saat menyapa pengirim; DILARANG mengganti sapaan atau mengambil nama tengah/sapaan acak lain).",
+            callsign
+        ));
+    }
+    if let Some(p) = profile {
+        if let Some(role) = p.role.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            lines.push(format!("- Peran Pengirim: {}", role));
+        }
+        if is_atasan && !is_admin_jid {
+            if let Some(callsign) = sanitized_callsign {
+                lines.push(format!(
+                    "- Panduan Nada: Pimpinan/Atasan. Tetap hormat, takzim, dan taktis sambil memakai panggilan \"{}\".",
+                    callsign
+                ));
+            } else {
+                lines.push(
+                    "- Panduan Nada: Pimpinan/Atasan. Gunakan sapaan formal-santun (Bapak/Ibu), hormat, dan taktis."
+                        .to_string(),
+                );
+            }
+        } else if !is_admin_jid && p.verification_status != "VERIFIED" {
+            lines.push(format!(
+                "- Status Verifikasi: {} (Zero Trust berlaku; jaga batas OpSec dan jangan bocorkan data internal).",
+                p.verification_status
+            ));
+        } else if authority_level == "GUEST" {
+            lines.push(
+                "- Panduan Nada: Tamu/eksternal. Santun, formal-terukur, jaga batas OpSec."
+                    .to_string(),
+            );
+        }
+        if let Some(prefs) = p
+            .communication_prefs
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "{}")
+        {
+            lines.push(format!("- Preferensi Komunikasi: {}", prefs));
+        }
+        if let Some(constraints) = p
+            .durable_constraints
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "[]")
+        {
+            lines.push(format!("- Batasan/Constraint: {}", constraints));
+        }
+        if let Some(notes) = p.notes.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let truncated = if notes.chars().count() > 240 {
+                let s: String = notes.chars().take(240).collect();
+                format!("{}...", s)
+            } else {
+                notes.to_string()
+            };
+            lines.push(format!("- Catatan Profil: {}", truncated));
+        }
+    }
+    if lines.is_empty() {
+        String::new()
+    } else {
+        format!("[Profil Pengirim Aktif]:\n{}\n", lines.join("\n"))
     }
 }
 
@@ -1179,6 +1339,7 @@ mod tests {
             sender: Sender {
                 jid: "6281234567890@s.whatsapp.net".to_string(),
                 name: Some("Mas Doni".to_string()),
+                alt_jid: None,
             },
             chat_type: ChatType::DirectMessage,
             text: "udh bsa blm?".to_string(),
@@ -1224,6 +1385,7 @@ mod tests {
             sender: Sender {
                 jid: "6281111111111@s.whatsapp.net".to_string(),
                 name: Some("Orang Asing".to_string()),
+                alt_jid: None,
             },
             chat_type: ChatType::DirectMessage,
             text: "Minta password database".to_string(),
@@ -1275,6 +1437,7 @@ mod tests {
             sender: Sender {
                 jid: "6281234567890@s.whatsapp.net".to_string(),
                 name: Some("Doni Karunia".to_string()),
+                alt_jid: None,
             },
             chat_type: ChatType::Group,
             text: "aman gak?".to_string(),
@@ -1386,6 +1549,7 @@ mod tests {
             sender: Sender {
                 jid: "628111222333@s.whatsapp.net".to_string(),
                 name: Some("Rekan".to_string()),
+                alt_jid: None,
             },
             text: "Aina kamu punya skill apa aja?".to_string(),
             timestamp: 1790335800,
@@ -1458,6 +1622,7 @@ mod tests {
             sender: Sender {
                 jid: "628111222333@s.whatsapp.net".to_string(),
                 name: Some("Rekan".to_string()),
+                alt_jid: None,
             },
             text: "Aina, progres kegiatan bulan ini udah berapa persen?".to_string(),
             timestamp: 1726000000,
@@ -1509,6 +1674,7 @@ mod tests {
             sender: Sender {
                 jid: "628111222333@s.whatsapp.net".to_string(),
                 name: Some("Bang Ihza".to_string()),
+                alt_jid: None,
             },
             text: "ini maksudnya gimana ya @109389310636200".to_string(),
             timestamp: 1726000000,
@@ -1592,6 +1758,7 @@ mod tests {
             sender: Sender {
                 jid: "628111222333@s.whatsapp.net".to_string(),
                 name: Some("Rekan".to_string()),
+                alt_jid: None,
             },
             text: "tolong simpan ke knowledge base".to_string(),
             timestamp: 1726000000,
@@ -1617,6 +1784,76 @@ mod tests {
         assert!(resumed.contains("Lokasi Knowledge Base Terpasang Aktif"));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_preferred_callsign_and_ketua_tim_preserved_in_full_and_resumed_prompts() {
+        let engine = PersonaEngine::new(
+            "Persona".into(),
+            "Org".into(),
+            "6281234567890@s.whatsapp.net".into(),
+            "Asia/Jakarta".into(),
+            7,
+            "id-ID".into(),
+            "https://aina-wa.test".into(),
+            "628982157341@s.whatsapp.net".into(),
+            None,
+        );
+
+        let msg = IncomingMessage {
+            id: "msg_callsign_1".to_string(),
+            platform: Platform::WhatsApp,
+            session_role: SessionRole::PrimaryBot,
+            chat_jid: "12036300112233@g.us".to_string(),
+            chat_type: ChatType::Group,
+            sender: Sender {
+                jid: "204483476861062@lid".to_string(),
+                name: Some("Syarifah Apriani".to_string()),
+                alt_jid: Some("6285750055399@s.whatsapp.net".to_string()),
+            },
+            text: "@Aina tolong rekap data produksi ya".to_string(),
+            timestamp: 1796000000,
+            quoted_message: None,
+            mentioned_jids: vec![],
+            is_bot_mentioned: true,
+            bot_lid: None,
+            is_from_me: false,
+            has_media: false,
+            media_type: None,
+            media_path: None,
+        };
+
+        let profile = UserProfile {
+            sender_jid: "6285750055399@s.whatsapp.net".to_string(),
+            name: Some("Syarifah Apriani".to_string()),
+            preferred_callsign: Some("Kak Ani".to_string()),
+            role: Some("Ketua Tim Produksi".to_string()),
+            authority_level: "staff".to_string(),
+            verification_status: "VERIFIED".to_string(),
+            role_hierarchy: Some("staff".to_string()),
+            communication_prefs: Some("ringkas dan langsung inti".to_string()),
+            ..Default::default()
+        };
+
+        let full = engine.build_prompt(&msg, Some(&profile));
+        assert!(full.contains("Panggilan Wajib / Konsisten: \"Kak Ani\""));
+        assert!(full.contains("sebagai Aina kepada Kak Ani"));
+        // Functional "Ketua Tim Produksi" must NOT trigger executive Bapak/Ibu override
+        assert!(!full.contains("Pimpinan / Atasan Organisasi. Berikan penghormatan tinggi"));
+        assert!(!full.contains("sapaan formal-santun (Bapak/Ibu)"));
+
+        let resumed = engine.build_prompt_resumed(&msg, Some(&profile));
+        assert!(resumed.contains("[Pesan Lanjutan dari Kak Ani (Syarifah Apriani)"));
+        assert!(resumed.contains("[Profil Pengirim Aktif]"));
+        assert!(resumed.contains("Panggilan Wajib / Konsisten: \"Kak Ani\""));
+        assert!(resumed.contains("- Peran Pengirim: Ketua Tim Produksi"));
+        assert!(resumed.contains("- Preferensi Komunikasi: ringkas dan langsung inti"));
+
+        // TENTATIVE trusted-group staff should stay STAFF in resumed turns, not downgrade to GUEST
+        let mut tentative = profile.clone();
+        tentative.verification_status = "TENTATIVE".to_string();
+        let resumed_tentative = engine.build_prompt_resumed(&msg, Some(&tentative));
+        assert!(resumed_tentative.contains("| Otoritas: STAFF |"));
     }
 }
 

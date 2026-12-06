@@ -17,6 +17,12 @@ fn is_admin_sender(msg: &IncomingMessage, admin_jid: &str) -> bool {
         return true;
     }
     crate::core::domain::capability::is_admin_identity(admin_jid, &msg.sender.jid)
+        || msg
+            .sender
+            .alt_jid
+            .as_deref()
+            .map(|alt| crate::core::domain::capability::is_admin_identity(admin_jid, alt))
+            .unwrap_or(false)
 }
 
 /// Deterministic denial for operator-only built-in commands.
@@ -31,7 +37,7 @@ fn denied_admin_only(
 ) -> BuiltinCommandOutcome {
     BuiltinCommandOutcome {
         reply: format!(
-            "🔐 *Perintah Khusus Administrator*\n\nPerintah ini hanya dapat dijalankan oleh User Companion (Root of Trust), bukan oleh anggota grup maupun tamu.\n\n• *Aksi yang diminta*: {}\n• *Pengirim*: {}\n\nTidak ada perubahan yang dilakukan. Jika memang perlu, minta Bg Ihza untuk menjalankannya langsung.",
+            "🔐 *Perintah Khusus Administrator*\n\nPerintah ini hanya dapat dijalankan oleh User Companion (Root of Trust), bukan oleh anggota grup maupun tamu.\n\n• *Aksi yang diminta*: {}\n• *Pengirim*: {}\n\nTidak ada perubahan yang dilakukan. Jika memang perlu, minta Admin / Companion untuk menjalankannya langsung.",
             action_id, msg.sender.jid
         ),
         tool_name,
@@ -117,7 +123,12 @@ pub async fn try_handle_builtin_command(
         lines.push("👤 *Transparansi Data Profil Pengguna (Aina)*".to_string());
         lines.push(String::new());
         lines.push(format!("• WhatsApp ID : `{}`", masked_jid));
-        lines.push(format!("• Nama Panggilan : *{}*", profile.as_ref().and_then(|p| p.name.as_deref()).unwrap_or(msg.sender.name.as_deref().unwrap_or("Belum Disetel"))));
+        lines.push(format!("• Nama Panggilan : *{}*", profile.as_ref().and_then(|p| p.resolved_callsign().or(p.name.as_deref())).unwrap_or(msg.sender.name.as_deref().unwrap_or("Belum Disetel"))));
+        if let Some(full_name) = profile.as_ref().and_then(|p| p.name.as_deref()).filter(|n| !n.trim().is_empty()) {
+            if profile.as_ref().and_then(|p| p.resolved_callsign()).is_some() {
+                lines.push(format!("• Nama Lengkap   : {}", full_name));
+            }
+        }
         lines.push(format!("• Peran / Wewenang : *{}* ({})", 
             profile.as_ref().and_then(|p| p.role.as_deref()).unwrap_or("Tamu"),
             profile.as_ref().map(|p| p.authority_level.as_str()).unwrap_or("guest").to_uppercase()
@@ -475,6 +486,7 @@ mod tests {
             sender: Sender {
                 jid: sender.to_string(),
                 name: Some("Tester".into()),
+                alt_jid: None,
             },
             text: text.to_string(),
             timestamp: 1726000000,

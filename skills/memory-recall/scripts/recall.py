@@ -32,6 +32,29 @@ STOPWORDS = {
     "tadi", "kita", "kamu", "saya", "aku", "the", "is", "and", "what", "which", "how"
 }
 
+def _resolve_identity_jids(cursor: sqlite3.Cursor, sender_jid: Optional[str]) -> List[str]:
+    if not sender_jid:
+        return []
+    identity_jids = [sender_jid]
+    try:
+        canon_row = cursor.execute(
+            "SELECT canonical_jid FROM user_jid_aliases WHERE alias_jid = ? LIMIT 1",
+            (sender_jid,),
+        ).fetchone()
+        canonical = canon_row[0] if canon_row and canon_row[0] else sender_jid
+        if canonical not in identity_jids:
+            identity_jids.append(canonical)
+        for ar in cursor.execute(
+            "SELECT alias_jid FROM user_jid_aliases WHERE canonical_jid = ?",
+            (canonical,),
+        ).fetchall():
+            if ar[0] and ar[0] not in identity_jids:
+                identity_jids.append(ar[0])
+    except sqlite3.OperationalError:
+        pass
+    return identity_jids
+
+
 def search_memory(query: str, chat_jid: Optional[str] = None, sender_jid: Optional[str] = None, limit: int = 5) -> List[Dict[str, Any]]:
     db_path = get_db_path()
     if not os.path.exists(db_path):
@@ -40,6 +63,8 @@ def search_memory(query: str, chat_jid: Optional[str] = None, sender_jid: Option
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
+
+    identity_jids = _resolve_identity_jids(cursor, sender_jid)
 
     clean_query = query.strip()
     if not clean_query:
@@ -54,15 +79,19 @@ def search_memory(query: str, chat_jid: Optional[str] = None, sender_jid: Option
     results = []
     scope_clauses = []
     scope_params = []
-    if chat_jid and sender_jid:
-        scope_clauses.append("(chat_jid = ? OR sender_jid = ? OR chat_jid IN (SELECT DISTINCT chat_jid FROM message_history WHERE sender_jid = ?))")
-        scope_params.extend([chat_jid, sender_jid, sender_jid])
+    if chat_jid and identity_jids:
+        ph = ", ".join(["?"] * len(identity_jids))
+        scope_clauses.append(
+            f"(chat_jid = ? OR sender_jid IN ({ph}) OR chat_jid IN (SELECT DISTINCT chat_jid FROM message_history WHERE sender_jid IN ({ph})))"
+        )
+        scope_params.extend([chat_jid] + identity_jids + identity_jids)
     elif chat_jid:
         scope_clauses.append("chat_jid = ?")
         scope_params.append(chat_jid)
-    elif sender_jid:
-        scope_clauses.append("sender_jid = ?")
-        scope_params.append(sender_jid)
+    elif identity_jids:
+        ph = ", ".join(["?"] * len(identity_jids))
+        scope_clauses.append(f"sender_jid IN ({ph})")
+        scope_params.extend(identity_jids)
 
     if keywords:
         kw_clauses = ["text LIKE ?" for _ in keywords]
@@ -128,15 +157,18 @@ def get_recent(chat_jid: Optional[str] = None, sender_jid: Optional[str] = None,
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
 
-    if chat_jid and sender_jid:
-        sql = """
+    identity_jids = _resolve_identity_jids(cursor, sender_jid)
+
+    if chat_jid and identity_jids:
+        ph = ", ".join(["?"] * len(identity_jids))
+        sql = f"""
             SELECT id, chat_jid, sender_jid, text, is_from_me, created_at
             FROM message_history
-            WHERE chat_jid = ? OR sender_jid = ? OR chat_jid IN (SELECT DISTINCT chat_jid FROM message_history WHERE sender_jid = ?)
+            WHERE chat_jid = ? OR sender_jid IN ({ph}) OR chat_jid IN (SELECT DISTINCT chat_jid FROM message_history WHERE sender_jid IN ({ph}))
             ORDER BY id DESC
             LIMIT ?
         """
-        cursor.execute(sql, (chat_jid, sender_jid, sender_jid, limit))
+        cursor.execute(sql, tuple([chat_jid] + identity_jids + identity_jids + [limit]))
     elif chat_jid:
         sql = """
             SELECT id, chat_jid, sender_jid, text, is_from_me, created_at
@@ -146,15 +178,16 @@ def get_recent(chat_jid: Optional[str] = None, sender_jid: Optional[str] = None,
             LIMIT ?
         """
         cursor.execute(sql, (chat_jid, limit))
-    elif sender_jid:
-        sql = """
+    elif identity_jids:
+        ph = ", ".join(["?"] * len(identity_jids))
+        sql = f"""
             SELECT id, chat_jid, sender_jid, text, is_from_me, created_at
             FROM message_history
-            WHERE sender_jid = ?
+            WHERE sender_jid IN ({ph})
             ORDER BY id DESC
             LIMIT ?
         """
-        cursor.execute(sql, (sender_jid, limit))
+        cursor.execute(sql, tuple(identity_jids + [limit]))
     else:
         sql = """
             SELECT id, chat_jid, sender_jid, text, is_from_me, created_at

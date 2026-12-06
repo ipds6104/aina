@@ -208,6 +208,7 @@ mod tests {
             sender: Sender {
                 jid: sender_jid.to_string(),
                 name: Some("Budi".to_string()),
+                alt_jid: None,
             },
             text: text.to_string(),
             timestamp: 1726040000,

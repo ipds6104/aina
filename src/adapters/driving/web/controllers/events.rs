@@ -231,6 +231,7 @@ pub async fn events_ingress_handler(
         sender: Sender {
             jid: format!("{}@system.event", source_clean),
             name: Some(format!("Event: {}", source)),
+            alt_jid: None,
         },
         text: formatted_prompt,
         timestamp: now_epoch as i64,

@@ -773,6 +773,7 @@ mod tests {
             sender: Sender {
                 jid: "6289625345646@s.whatsapp.net".into(),
                 name: Some("Admin".into()),
+                alt_jid: None,
             },
             text: "@Aina tolong beri akses staff ke 0812-3456-7890 dan @628555444333@s.whatsapp.net".into(),
             timestamp: 1_700_000_000,

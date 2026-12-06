@@ -228,6 +228,7 @@ pub async fn simulate_handler(
         sender: Sender {
             jid: sender_jid.clone(),
             name: Some(sender_name),
+            alt_jid: None,
         },
         text: payload.text,
         timestamp: chrono_now_secs(),
