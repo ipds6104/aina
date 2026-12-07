@@ -1,9 +1,26 @@
-//! Outbound message delivery pipeline: redundant report suppression, multi-bubble delivery, and sidecar transcript appending.
+//! Outbound message delivery pipeline: control directives (`[NO_REPLY]`, `[REACT:...]`),
+//! redundant report suppression, multi-bubble delivery, and sidecar transcript appending.
 
 use crate::core::domain::{split_response_into_bubbles, IncomingMessage, PresenceState};
 use crate::core::ports::{AgentResponse, SessionStorePort, WhatsAppPort};
 use std::sync::Arc;
 use tracing::info;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeliveryOutcome {
+    SentText,
+    SentReaction(String),
+    SilentSkip,
+    SuppressedRedundant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ControlDirective {
+    SilentSkip,
+    ReactionOnly(String),
+    RedundantReport,
+    SendText,
+}
 
 pub struct ResponseDeliverer;
 
@@ -17,6 +34,50 @@ impl ResponseDeliverer {
             || trimmed.starts_with("Pesan berhasil dikirim")
     }
 
+    /// Classifies agent output into an outbound delivery directive.
+    /// Supports `[NO_REPLY]` / `[NO_SEND]` / `[SILENT]` for graceful group silence and
+    /// `[REACT:<emoji>]` for lightweight emoji-only acknowledgments.
+    pub fn parse_control_directive(response_text: &str) -> ControlDirective {
+        let trimmed = response_text.trim();
+        if trimmed.is_empty() {
+            return ControlDirective::SilentSkip;
+        }
+
+        let first_line = trimmed
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim()
+            .trim_matches(|c| matches!(c, '`' | '"' | '\'' | '*' | '_'))
+            .trim()
+            .trim_end_matches(|c| matches!(c, '.' | '!'));
+        let first_upper = first_line.to_ascii_uppercase();
+        if matches!(first_upper.as_str(), "[NO_REPLY]" | "[NO_SEND]" | "[SILENT]") {
+            return ControlDirective::SilentSkip;
+        }
+
+        if !trimmed.contains('\n') {
+            let clean = trimmed.trim_matches(|c| matches!(c, '`' | '"' | '\'' | '*' | '_')).trim();
+            if clean.len() > 8 && clean[..7].eq_ignore_ascii_case("[react:") && clean.ends_with(']') {
+                let emoji = clean[7..clean.len() - 1].trim();
+                if !emoji.is_empty()
+                    && emoji.len() <= 16
+                    && !emoji
+                        .chars()
+                        .any(|c| c.is_whitespace() || c.is_ascii_alphanumeric())
+                {
+                    return ControlDirective::ReactionOnly(emoji.to_string());
+                }
+            }
+        }
+
+        if Self::is_redundant_report(trimmed) {
+            return ControlDirective::RedundantReport;
+        }
+
+        ControlDirective::SendText
+    }
+
     /// Delivers the agent response back to WhatsApp and updates message history and companion media sidecars.
     pub async fn deliver_agent_response(
         whatsapp: &Arc<dyn WhatsAppPort>,
@@ -25,13 +86,33 @@ impl ResponseDeliverer {
         msg: &IncomingMessage,
         agent_res: &AgentResponse,
         quote_id: Option<&str>,
-    ) -> anyhow::Result<()> {
-        if Self::is_redundant_report(&agent_res.response_text) {
-            info!(
-                "Suppressed redundant agent tool confirmation report to prevent double-posting: {}",
-                agent_res.response_text.trim()
-            );
-            return Ok(());
+    ) -> anyhow::Result<DeliveryOutcome> {
+        match Self::parse_control_directive(&agent_res.response_text) {
+            ControlDirective::SilentSkip => {
+                info!(
+                    "Suppressed outbound WhatsApp reply for chat {} via silent control directive",
+                    msg.chat_jid
+                );
+                return Ok(DeliveryOutcome::SilentSkip);
+            }
+            ControlDirective::ReactionOnly(emoji) => {
+                let _ = whatsapp
+                    .send_reaction_with_session(&msg.chat_jid, &msg.id, &emoji, msg.session_role)
+                    .await;
+                let reaction_note = format!("[Reaksi WhatsApp: {}]", emoji);
+                session_store
+                    .record_message(&msg.chat_jid, bot_jid, &reaction_note, true)
+                    .await?;
+                return Ok(DeliveryOutcome::SentReaction(emoji));
+            }
+            ControlDirective::RedundantReport => {
+                info!(
+                    "Suppressed redundant agent tool confirmation report to prevent double-posting: {}",
+                    agent_res.response_text.trim()
+                );
+                return Ok(DeliveryOutcome::SuppressedRedundant);
+            }
+            ControlDirective::SendText => {}
         }
 
         // 1. Record bot reply in session store
@@ -77,6 +158,49 @@ impl ResponseDeliverer {
             }
         }
 
-        Ok(())
+        Ok(DeliveryOutcome::SentText)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_control_directive_handles_silent_and_reaction_tokens() {
+        assert_eq!(
+            ResponseDeliverer::parse_control_directive("[NO_REPLY]"),
+            ControlDirective::SilentSkip
+        );
+        assert_eq!(
+            ResponseDeliverer::parse_control_directive("  `[no_reply]`  "),
+            ControlDirective::SilentSkip
+        );
+        assert_eq!(
+            ResponseDeliverer::parse_control_directive("[NO_REPLY]\n(ditujukan ke rekan lain)"),
+            ControlDirective::SilentSkip
+        );
+        assert_eq!(
+            ResponseDeliverer::parse_control_directive("[SILENT]"),
+            ControlDirective::SilentSkip
+        );
+        assert_eq!(
+            ResponseDeliverer::parse_control_directive("[REACT:👍]"),
+            ControlDirective::ReactionOnly("👍".to_string())
+        );
+        assert_eq!(
+            ResponseDeliverer::parse_control_directive("[react: 🙏 ]"),
+            ControlDirective::ReactionOnly("🙏".to_string())
+        );
+        // Reject invalid ASCII word inside REACT directive so normal text is never mangled
+        assert_eq!(
+            ResponseDeliverer::parse_control_directive("[REACT:halo]"),
+            ControlDirective::SendText
+        );
+        // Substantive reply mentioning [NO_REPLY] mid-sentence is delivered normally
+        assert_eq!(
+            ResponseDeliverer::parse_control_directive("Gunakan token [NO_REPLY] untuk diam."),
+            ControlDirective::SendText
+        );
     }
 }

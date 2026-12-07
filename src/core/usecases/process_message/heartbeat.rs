@@ -19,6 +19,7 @@ pub struct HeartbeatGuard {
     whatsapp: Arc<dyn WhatsAppPort>,
     chat_jid: String,
     session_role: SessionRole,
+    emit_composing: bool,
 }
 
 impl HeartbeatGuard {
@@ -27,12 +28,14 @@ impl HeartbeatGuard {
         whatsapp: Arc<dyn WhatsAppPort>,
         chat_jid: String,
         session_role: SessionRole,
+        emit_composing: bool,
     ) -> Self {
         Self {
             handle: Some(handle),
             whatsapp,
             chat_jid,
             session_role,
+            emit_composing,
         }
     }
 
@@ -47,12 +50,14 @@ impl Drop for HeartbeatGuard {
     fn drop(&mut self) {
         if let Some(h) = self.handle.take() {
             h.abort();
-            let wa = Arc::clone(&self.whatsapp);
-            let jid = self.chat_jid.clone();
-            let role = self.session_role;
-            tokio::spawn(async move {
-                let _ = wa.send_presence_with_session(&jid, PresenceState::Paused, role).await;
-            });
+            if self.emit_composing {
+                let wa = Arc::clone(&self.whatsapp);
+                let jid = self.chat_jid.clone();
+                let role = self.session_role;
+                tokio::spawn(async move {
+                    let _ = wa.send_presence_with_session(&jid, PresenceState::Paused, role).await;
+                });
+            }
         }
     }
 }
@@ -70,6 +75,32 @@ pub fn start_presence_heartbeat(
     session_role: SessionRole,
     quote_id: Option<String>,
 ) -> HeartbeatGuard {
+    start_presence_heartbeat_with_composing(
+        whatsapp,
+        session_store,
+        bot_jid,
+        chat_jid,
+        turn_token,
+        session_role,
+        quote_id,
+        true,
+    )
+}
+
+/// Same as `start_presence_heartbeat`, but allows suppressing periodic `Composing` presence
+/// pings (used on ambiguous soft quoted group replies to prevent ghost-typing indicators if
+/// the agent chooses `[NO_REPLY]`).
+#[allow(clippy::too_many_arguments)]
+pub fn start_presence_heartbeat_with_composing(
+    whatsapp: Arc<dyn WhatsAppPort>,
+    session_store: Arc<dyn SessionStorePort>,
+    bot_jid: String,
+    chat_jid: String,
+    turn_token: String,
+    session_role: SessionRole,
+    quote_id: Option<String>,
+    emit_composing: bool,
+) -> HeartbeatGuard {
     start_presence_heartbeat_with_interval(
         whatsapp,
         session_store,
@@ -80,6 +111,7 @@ pub fn start_presence_heartbeat(
         quote_id,
         tokio::time::Duration::from_secs(2),
         ProgressPolicy::from_env(),
+        emit_composing,
     )
 }
 
@@ -94,6 +126,7 @@ fn start_presence_heartbeat_with_interval(
     quote_id: Option<String>,
     tick_interval: tokio::time::Duration,
     policy: ProgressPolicy,
+    emit_composing: bool,
 ) -> HeartbeatGuard {
     let wa_clone = Arc::clone(&whatsapp);
     let target_jid = chat_jid.clone();
@@ -135,8 +168,8 @@ fn start_presence_heartbeat_with_interval(
                 Err(e) => warn!("Failed to poll turn progress outbox: {}", e),
             }
 
-            // 2. Keep typing presence alive every ~4 seconds (every 2nd tick)
-            if tick_count % 2 == 0 {
+            // 2. Keep typing presence alive every ~4 seconds (every 2nd tick) when composing is enabled
+            if emit_composing && tick_count % 2 == 0 {
                 let _ = wa_clone
                     .send_presence_with_session(&target_jid, PresenceState::Composing, session_role)
                     .await;
@@ -172,7 +205,7 @@ fn start_presence_heartbeat_with_interval(
         }
     });
 
-    HeartbeatGuard::new(heartbeat_handle, whatsapp, chat_jid, session_role)
+    HeartbeatGuard::new(heartbeat_handle, whatsapp, chat_jid, session_role, emit_composing)
 }
 
 #[cfg(test)]
@@ -249,6 +282,7 @@ mod tests {
             None,
             tokio::time::Duration::from_millis(30),
             policy,
+            true,
         );
 
         tokio::time::sleep(tokio::time::Duration::from_millis(120)).await;

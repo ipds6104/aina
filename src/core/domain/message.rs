@@ -117,9 +117,19 @@ pub struct IncomingMessage {
     pub media_path: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriggerKind {
+    /// Direct message or explicit group invocation (`@Aina`, `!aina`, bot name, gateway mention).
+    Explicit,
+    /// Group message that only quotes/replies to one of the bot's prior messages without
+    /// explicitly naming or tagging the bot. May be continuing a dialogue with Aina or
+    /// pointing another group member to Aina's previous message.
+    SoftQuotedReply,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GatekeeperDecision {
-    Respond { reason: String },
+    Respond { reason: String, trigger: TriggerKind },
     Ignore { reason: String },
     RecordOnly { reason: String },
 }

@@ -259,6 +259,30 @@ impl AuditTracker {
         }
     }
 
+    /// Finalizes the audit record when the agent intentionally stayed silent (`[NO_REPLY]`).
+    pub async fn complete_silent_skip(
+        &self,
+        conversation_id: &str,
+        response_text: &str,
+    ) {
+        let dur = self.start_instant.elapsed().as_secs_f64();
+        if let Some(aid) = self.audit_id {
+            let _ = self
+                .session_store
+                .update_action_audit_result(
+                    aid,
+                    Some(conversation_id),
+                    Some(response_text),
+                    None,
+                    "silent_skip",
+                    Some(dur),
+                    &[],
+                    Some("ambient_group_skip"),
+                )
+                .await;
+        }
+    }
+
     /// Finalizes the audit record upon execution failure.
     pub async fn complete_failure(
         &self,

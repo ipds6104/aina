@@ -1,4 +1,4 @@
-use super::message::{ChatType, GatekeeperDecision, IncomingMessage, SessionRole};
+use super::message::{ChatType, GatekeeperDecision, IncomingMessage, SessionRole, TriggerKind};
 
 pub struct Gatekeeper;
 
@@ -54,20 +54,12 @@ impl Gatekeeper {
         if msg.chat_type == ChatType::DirectMessage {
             return GatekeeperDecision::Respond {
                 reason: "Direct message received".to_string(),
+                trigger: TriggerKind::Explicit,
             };
         }
 
-        // Group Chat -> Check if explicitly addressed
-        if let Some(trigger_reason) = Self::detect_trigger(msg, trimmed_text, bot_jid, bot_name, bot_lid) {
-            return GatekeeperDecision::Respond {
-                reason: trigger_reason,
-            };
-        }
-
-        // Default for group messages on primary bot: record for context memory
-        GatekeeperDecision::RecordOnly {
-            reason: "Group message without direct bot invocation recorded for context".to_string(),
-        }
+        // Group Chat -> Evaluate explicit invocation vs soft quoted reply vs pure pointer
+        Self::evaluate_group_trigger(msg, trimmed_text, bot_jid, bot_name, bot_lid)
     }
 
     fn evaluate_user_companion(
@@ -97,13 +89,55 @@ impl Gatekeeper {
         }
     }
 
-    fn detect_trigger(
+    fn is_bot_jid(candidate: &str, bot_jid_clean: &str, bot_lid_clean: Option<&str>) -> bool {
+        (!bot_jid_clean.is_empty() && candidate.contains(bot_jid_clean))
+            || bot_lid_clean
+                .filter(|lid| !lid.is_empty())
+                .map(|lid| candidate.contains(lid))
+                .unwrap_or(false)
+    }
+
+    /// Returns true ONLY when a quoted reply to Aina contains strictly `@mention` handles to
+    /// other group members (and zero words, zero question marks, zero media) — the unambiguous
+    /// WhatsApp gesture of pointing a colleague to a previous message.
+    fn is_pure_non_bot_mention_pointer(
+        msg: &IncomingMessage,
+        trimmed_text: &str,
+        bot_jid_clean: &str,
+        bot_lid_clean: Option<&str>,
+    ) -> bool {
+        if msg.has_media || msg.mentioned_jids.is_empty() {
+            return false;
+        }
+        let has_bot_mention = msg
+            .mentioned_jids
+            .iter()
+            .any(|m| Self::is_bot_jid(m, bot_jid_clean, bot_lid_clean));
+        if has_bot_mention {
+            return false;
+        }
+
+        let mut saw_at_token = false;
+        for token in trimmed_text.split_whitespace() {
+            if token.starts_with('@') && token.len() > 1 {
+                saw_at_token = true;
+                continue;
+            }
+            // Any alphanumeric word or question mark means real human intent — defer to LLM
+            if token.chars().any(|c| c.is_alphanumeric() || c == '?') {
+                return false;
+            }
+        }
+        saw_at_token
+    }
+
+    fn evaluate_group_trigger(
         msg: &IncomingMessage,
         trimmed_text: &str,
         bot_jid: &str,
         bot_name: &str,
         bot_lid: Option<&str>,
-    ) -> Option<String> {
+    ) -> GatekeeperDecision {
         let bot_jid_clean = bot_jid.split('@').next().unwrap_or(bot_jid);
         let bot_lid_clean = bot_lid.map(|lid| lid.split('@').next().unwrap_or(lid));
         let lower_text = trimmed_text.to_lowercase();
@@ -111,10 +145,13 @@ impl Gatekeeper {
 
         // 0. Explicit flag from webhook gateway
         if msg.is_bot_mentioned {
-            return Some("Bot explicitly mentioned via gateway flag".to_string());
+            return GatekeeperDecision::Respond {
+                reason: "Bot explicitly mentioned via gateway flag".to_string(),
+                trigger: TriggerKind::Explicit,
+            };
         }
 
-        // 1. Command triggers: !aina, /aina, !ai, /ai, !help
+        // 1. Command triggers: !aina, /aina, !ai, /ai
         let cmd_prefixes = [
             format!("!{}", lower_bot_name),
             format!("/{}", lower_bot_name),
@@ -125,35 +162,33 @@ impl Gatekeeper {
         ];
         for prefix in &cmd_prefixes {
             if lower_text == *prefix || lower_text.starts_with(&format!("{} ", prefix)) {
-                return Some(format!("Command trigger '{}'", prefix));
+                return GatekeeperDecision::Respond {
+                    reason: format!("Command trigger '{}'", prefix),
+                    trigger: TriggerKind::Explicit,
+                };
             }
         }
 
         // 2. Mention check via mentioned_jids (matches phone JID OR LID)
         for mentioned in &msg.mentioned_jids {
             if mentioned.contains(bot_jid_clean) {
-                return Some("Bot mentioned via JID in group".to_string());
+                return GatekeeperDecision::Respond {
+                    reason: "Bot mentioned via JID in group".to_string(),
+                    trigger: TriggerKind::Explicit,
+                };
             }
             if let Some(lid) = bot_lid_clean {
                 if mentioned.contains(lid) {
-                    return Some("Bot mentioned via LID in group".to_string());
+                    return GatekeeperDecision::Respond {
+                        reason: "Bot mentioned via LID in group".to_string(),
+                        trigger: TriggerKind::Explicit,
+                    };
                 }
             }
         }
 
-        // 3. Quoted message reply check (someone replied to bot's previous message)
-        if let Some(quoted) = &msg.quoted_message {
-            if quoted.sender_jid.contains(bot_jid_clean) {
-                return Some("Bot quoted/replied in group".to_string());
-            }
-            if let Some(lid) = bot_lid_clean {
-                if quoted.sender_jid.contains(lid) {
-                    return Some("Bot quoted/replied via LID in group".to_string());
-                }
-            }
-        }
-
-        // 4. Name prefix / address check in text
+        // 3. Name prefix / address check in text (checked BEFORE quoted reply so explicit
+        //    "Aina tolong cek" while quoting Aina stays Explicit)
         let mut name_patterns = vec![
             format!("@{}", lower_bot_name),
             format!("{}:", lower_bot_name),
@@ -173,16 +208,50 @@ impl Gatekeeper {
 
         for pattern in &name_patterns {
             if lower_text.starts_with(pattern) || lower_text.contains(pattern) {
-                return Some(format!("Bot addressed by pattern '{}'", pattern));
+                return GatekeeperDecision::Respond {
+                    reason: format!("Bot addressed by pattern '{}'", pattern),
+                    trigger: TriggerKind::Explicit,
+                };
             }
         }
 
-        // 5. Exact match or single word mention at start
+        // 4. Exact match or single word mention at start
         if lower_text == lower_bot_name || lower_text.starts_with(&format!("{} ", lower_bot_name)) {
-            return Some("Bot name called at beginning of message".to_string());
+            return GatekeeperDecision::Respond {
+                reason: "Bot name called at beginning of message".to_string(),
+                trigger: TriggerKind::Explicit,
+            };
         }
 
-        None
+        // 5. Quoted message reply check (someone replied to bot's previous message WITHOUT
+        //    explicitly naming/tagging the bot)
+        if let Some(quoted) = &msg.quoted_message {
+            if Self::is_bot_jid(&quoted.sender_jid, bot_jid_clean, bot_lid_clean) {
+                if Self::is_pure_non_bot_mention_pointer(msg, trimmed_text, bot_jid_clean, bot_lid_clean) {
+                    return GatekeeperDecision::RecordOnly {
+                        reason: "Quoted bot message contains only non-bot @mentions (pure group pointer)"
+                            .to_string(),
+                    };
+                }
+                let reason = if bot_lid_clean
+                    .map(|lid| quoted.sender_jid.contains(lid))
+                    .unwrap_or(false)
+                {
+                    "Bot quoted/replied via LID in group (soft trigger)".to_string()
+                } else {
+                    "Bot quoted/replied in group (soft trigger)".to_string()
+                };
+                return GatekeeperDecision::Respond {
+                    reason,
+                    trigger: TriggerKind::SoftQuotedReply,
+                };
+            }
+        }
+
+        // Default for group messages on primary bot: record for context memory
+        GatekeeperDecision::RecordOnly {
+            reason: "Group message without direct bot invocation recorded for context".to_string(),
+        }
     }
 }
 
@@ -413,6 +482,119 @@ mod tests {
         );
         let dec = Gatekeeper::evaluate(&msg, "628999@s.whatsapp.net", "Aina", None);
         assert!(matches!(dec, GatekeeperDecision::Ignore { .. }));
+    }
+
+    #[test]
+    fn test_group_quoted_reply_without_explicit_bot_mention_is_soft_trigger() {
+        let mut msg = make_msg(
+            ChatType::Group,
+            "Tambahin @6281110000002 ke daftar ini ya",
+            false,
+            SessionRole::PrimaryBot,
+            "group-123@g.us",
+            "6281110000001@s.whatsapp.net",
+        );
+        msg.quoted_message = Some(super::super::message::QuotedMessage {
+            id: "q-bot-1".to_string(),
+            sender_jid: "628999@s.whatsapp.net".to_string(),
+            text: "Rekap peserta rapat hari ini...".to_string(),
+            remote_jid: None,
+        });
+        msg.mentioned_jids = vec!["6281110000002@s.whatsapp.net".to_string()];
+
+        let dec = Gatekeeper::evaluate(&msg, "628999@s.whatsapp.net", "Aina", None);
+        assert!(matches!(
+            dec,
+            GatekeeperDecision::Respond {
+                trigger: TriggerKind::SoftQuotedReply,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn test_group_quoted_reply_with_explicit_bot_name_stays_explicit_trigger() {
+        let mut msg = make_msg(
+            ChatType::Group,
+            "Aina tolong rapikan tabelnya",
+            false,
+            SessionRole::PrimaryBot,
+            "group-123@g.us",
+            "6281110000001@s.whatsapp.net",
+        );
+        msg.quoted_message = Some(super::super::message::QuotedMessage {
+            id: "q-bot-2".to_string(),
+            sender_jid: "628999@s.whatsapp.net".to_string(),
+            text: "Draft tabel sementara".to_string(),
+            remote_jid: None,
+        });
+
+        let dec = Gatekeeper::evaluate(&msg, "628999@s.whatsapp.net", "Aina", None);
+        assert!(matches!(
+            dec,
+            GatekeeperDecision::Respond {
+                trigger: TriggerKind::Explicit,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn test_group_quoted_reply_pure_non_bot_mention_pointer_records_only() {
+        let mut msg = make_msg(
+            ChatType::Group,
+            "@6281110000002 @10000000000003",
+            false,
+            SessionRole::PrimaryBot,
+            "group-123@g.us",
+            "6281110000001@s.whatsapp.net",
+        );
+        msg.quoted_message = Some(super::super::message::QuotedMessage {
+            id: "q-bot-3".to_string(),
+            sender_jid: "109389310636200@lid".to_string(),
+            text: "Pengingat jadwal pengumpulan laporan".to_string(),
+            remote_jid: None,
+        });
+        msg.mentioned_jids = vec![
+            "6281110000002@s.whatsapp.net".to_string(),
+            "10000000000003@lid".to_string(),
+        ];
+
+        let dec = Gatekeeper::evaluate(
+            &msg,
+            "628999@s.whatsapp.net",
+            "Aina",
+            Some("109389310636200@lid"),
+        );
+        assert!(matches!(dec, GatekeeperDecision::RecordOnly { .. }));
+    }
+
+    #[test]
+    fn test_group_quoted_reply_mention_with_question_mark_remains_soft_trigger() {
+        let mut msg = make_msg(
+            ChatType::Group,
+            "@6281110000002 ?",
+            false,
+            SessionRole::PrimaryBot,
+            "group-123@g.us",
+            "6281110000001@s.whatsapp.net",
+        );
+        msg.quoted_message = Some(super::super::message::QuotedMessage {
+            id: "q-bot-4".to_string(),
+            sender_jid: "628999@s.whatsapp.net".to_string(),
+            text: "Daftar petugas jaga".to_string(),
+            remote_jid: None,
+        });
+        msg.mentioned_jids = vec!["6281110000002@s.whatsapp.net".to_string()];
+
+        let dec = Gatekeeper::evaluate(&msg, "628999@s.whatsapp.net", "Aina", None);
+        assert!(matches!(
+            dec,
+            GatekeeperDecision::Respond {
+                trigger: TriggerKind::SoftQuotedReply,
+                ..
+            }
+        ));
     }
 }
 

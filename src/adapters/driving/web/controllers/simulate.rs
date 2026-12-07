@@ -318,7 +318,7 @@ pub async fn simulate_handler(
                 })),
             )
         }
-        GatekeeperDecision::Respond { reason } => {
+        GatekeeperDecision::Respond { reason, .. } => {
             let _ = state.session_store.record_message(&msg.chat_jid, &msg.sender.jid, &msg.text, false).await;
             
             let conv_id = match state.session_store.get_conversation_id(&msg.chat_jid).await {

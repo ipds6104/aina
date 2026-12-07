@@ -11,8 +11,8 @@ pub use audit_tracker::AuditTracker;
 pub use builtin_commands::try_handle_builtin_command;
 pub use context_preparer::{resolve_authority, ContextPreparation, ContextPreparer};
 pub use error_handler::ErrorHandler;
-pub use heartbeat::start_presence_heartbeat;
-pub use response_deliverer::ResponseDeliverer;
+pub use heartbeat::{start_presence_heartbeat, start_presence_heartbeat_with_composing};
+pub use response_deliverer::{DeliveryOutcome, ResponseDeliverer};
 
 // Re-export response formatting & conversational heuristics from domain layer for backward compatibility
 #[allow(unused_imports)]
@@ -20,7 +20,7 @@ pub use crate::core::domain::{detect_conversational_closing, split_response_into
 
 use crate::core::domain::{
     Authority, ChatType, Gatekeeper, GatekeeperDecision, IncomingMessage, IngressRateLimiter,
-    PersonaEngine, PresenceState, RateLimitConfig, ThrottleDecision,
+    PersonaEngine, PresenceState, RateLimitConfig, ThrottleDecision, TriggerKind,
 };
 use crate::core::ports::{AgentEnginePort, SessionStorePort, WhatsAppPort};
 use std::sync::Arc;
@@ -209,7 +209,7 @@ impl ProcessIncomingMessageUseCase {
                 .await?;
                 Ok(())
             }
-            GatekeeperDecision::Respond { reason } => {
+            GatekeeperDecision::Respond { reason, trigger } => {
                 // Phase 19 Layer 2: Authority-aware pre-LLM ingress rate limiter (ADR-018)
                 if let Some((alias_jid, canonical_jid)) = msg.sender.lid_phone_alias_pair() {
                     let _ = self
@@ -418,43 +418,54 @@ impl ProcessIncomingMessageUseCase {
                 }
 
                 // 2. Intercept polite conversational closing / gratitude reaction
-                if let Some(reaction_emoji) = detect_conversational_closing(&msg.text) {
+                // Skip auto-reaction on soft quoted group replies that mention another colleague
+                // (e.g. "Siap @Budi" replying to Aina's announcement is directed at Budi, not Aina).
+                let allow_auto_closing = !(trigger == TriggerKind::SoftQuotedReply
+                    && !msg.mentioned_jids.is_empty());
+                if allow_auto_closing {
+                    if let Some(reaction_emoji) = detect_conversational_closing(&msg.text) {
+                        let _ = self
+                            .whatsapp
+                            .send_reaction_with_session(
+                                &msg.chat_jid,
+                                &msg.id,
+                                reaction_emoji,
+                                msg.session_role,
+                            )
+                            .await;
+
+                        let reaction_note = format!("[Reaksi WhatsApp: {}]", reaction_emoji);
+                        audit_tracker
+                            .complete_handled(
+                                &reaction_note,
+                                "builtin:reaction",
+                                "casual_and_consultation",
+                                "success",
+                                None,
+                            )
+                            .await;
+
+                        self.session_store
+                            .record_message(&msg.chat_jid, &self.bot_jid, &reaction_note, true)
+                            .await?;
+                        return Ok(());
+                    }
+                }
+
+                // 3. Set typing indicator immediately for explicit invocations.
+                // On SoftQuotedReply, suppress eager Composing to avoid awkward ghost-typing
+                // if the agent decides to remain silent (`[NO_REPLY]`).
+                let emit_composing = trigger != TriggerKind::SoftQuotedReply;
+                if emit_composing {
                     let _ = self
                         .whatsapp
-                        .send_reaction_with_session(
+                        .send_presence_with_session(
                             &msg.chat_jid,
-                            &msg.id,
-                            reaction_emoji,
+                            PresenceState::Composing,
                             msg.session_role,
                         )
                         .await;
-
-                    let reaction_note = format!("[Reaksi WhatsApp: {}]", reaction_emoji);
-                    audit_tracker
-                        .complete_handled(
-                            &reaction_note,
-                            "builtin:reaction",
-                            "casual_and_consultation",
-                            "success",
-                            None,
-                        )
-                        .await;
-
-                    self.session_store
-                        .record_message(&msg.chat_jid, &self.bot_jid, &reaction_note, true)
-                        .await?;
-                    return Ok(());
                 }
-
-                // 3. Set typing indicator immediately
-                let _ = self
-                    .whatsapp
-                    .send_presence_with_session(
-                        &msg.chat_jid,
-                        PresenceState::Composing,
-                        msg.session_role,
-                    )
-                    .await;
 
                 // 4. Retrieve active conversation ID (enforcing inactivity window and turn limits to prevent context bloat)
                 let session_policy = crate::core::domain::SessionLifecyclePolicy::from_env();
@@ -474,11 +485,12 @@ impl ProcessIncomingMessageUseCase {
 
                 // 5. Prepare Cognitive Context (Profiling, Persona, Epistemic Gate, Task Triage)
                 let is_resumed = existing_conv_id.is_some();
-                let (prompt, capability, prediction) = match ContextPreparer::prepare(
+                let (prompt, capability, prediction) = match ContextPreparer::prepare_with_trigger(
                     &msg,
                     &self.persona_engine,
                     &self.session_store,
                     is_resumed,
+                    trigger,
                 )
                 .await?
                 {
@@ -536,7 +548,7 @@ impl ProcessIncomingMessageUseCase {
                     .await;
 
                 // 6. Background typing presence heartbeat, agent progress outbox deliverer & dead-man-switch safety net
-                let mut heartbeat_guard = start_presence_heartbeat(
+                let mut heartbeat_guard = start_presence_heartbeat_with_composing(
                     Arc::clone(&self.whatsapp),
                     Arc::clone(&self.session_store),
                     self.bot_jid.clone(),
@@ -544,6 +556,7 @@ impl ProcessIncomingMessageUseCase {
                     capability.token.clone(),
                     msg.session_role,
                     quote_id.map(|s| s.to_string()),
+                    emit_composing,
                 );
 
                 // 7. Record ex-ante prediction, execute Antigravity agent CLI, then resolve Brier calibration
@@ -573,14 +586,16 @@ impl ProcessIncomingMessageUseCase {
                             .session_store
                             .complete_turn_progress_session(&capability.token)
                             .await;
-                        let _ = self
-                            .whatsapp
-                            .send_presence_with_session(
-                                &msg.chat_jid,
-                                PresenceState::Paused,
-                                msg.session_role,
-                            )
-                            .await;
+                        if emit_composing {
+                            let _ = self
+                                .whatsapp
+                                .send_presence_with_session(
+                                    &msg.chat_jid,
+                                    PresenceState::Paused,
+                                    msg.session_role,
+                                )
+                                .await;
+                        }
                         res
                     }
                     Err(e) => {
@@ -597,14 +612,16 @@ impl ProcessIncomingMessageUseCase {
                             .session_store
                             .complete_turn_progress_session(&capability.token)
                             .await;
-                        let _ = self
-                            .whatsapp
-                            .send_presence_with_session(
-                                &msg.chat_jid,
-                                PresenceState::Paused,
-                                msg.session_role,
-                            )
-                            .await;
+                        if emit_composing {
+                            let _ = self
+                                .whatsapp
+                                .send_presence_with_session(
+                                    &msg.chat_jid,
+                                    PresenceState::Paused,
+                                    msg.session_role,
+                                )
+                                .await;
+                        }
                         error!("Agent engine failed to execute for chat {}: {}", msg.chat_jid, e);
 
                         // Self-healing: if execution failed on an existing resumed session,
@@ -633,18 +650,8 @@ impl ProcessIncomingMessageUseCase {
                     }
                 };
 
-                // 8. Update conversation mapping or touch activity
-                if existing_conv_id.as_deref() != Some(&agent_res.conversation_id) {
-                    self.session_store
-                        .save_conversation_id(&msg.chat_jid, &agent_res.conversation_id)
-                        .await?;
-                } else {
-                    let _ = self.session_store.touch_conversation_activity(&msg.chat_jid).await;
-                }
-
-
-                // 9. Deliver response (Multi-bubble WhatsApp delivery & companion media sidecar)
-                ResponseDeliverer::deliver_agent_response(
+                // 8. Deliver response (Control directives `[NO_REPLY]`/`[REACT:...]`, multi-bubble delivery & companion media sidecar)
+                let delivery_outcome = ResponseDeliverer::deliver_agent_response(
                     &self.whatsapp,
                     &self.session_store,
                     &self.bot_jid,
@@ -654,20 +661,45 @@ impl ProcessIncomingMessageUseCase {
                 )
                 .await?;
 
-                // 10. Reset presence
-                let _ = self
-                    .whatsapp
-                    .send_presence_with_session(
-                        &msg.chat_jid,
-                        PresenceState::Paused,
-                        msg.session_role,
-                    )
-                    .await;
+                // 9. Update conversation mapping or touch activity
+                // Avoid saving a brand-new throwaway conversation UUID when the agent chose `[NO_REPLY]`
+                // so the next substantive mention in the group still boots with a clean full prompt.
+                match delivery_outcome {
+                    DeliveryOutcome::SilentSkip => {
+                        if existing_conv_id.is_some() {
+                            let _ = self.session_store.touch_conversation_activity(&msg.chat_jid).await;
+                        }
+                        audit_tracker
+                            .complete_silent_skip(&agent_res.conversation_id, &agent_res.response_text)
+                            .await;
+                    }
+                    DeliveryOutcome::SentText
+                    | DeliveryOutcome::SentReaction(_)
+                    | DeliveryOutcome::SuppressedRedundant => {
+                        if existing_conv_id.as_deref() != Some(&agent_res.conversation_id) {
+                            self.session_store
+                                .save_conversation_id(&msg.chat_jid, &agent_res.conversation_id)
+                                .await?;
+                        } else {
+                            let _ = self.session_store.touch_conversation_activity(&msg.chat_jid).await;
+                        }
 
-                // 11. Finalize telemetry success record
-                audit_tracker
-                    .complete_success(&agent_res.conversation_id, &agent_res.response_text)
-                    .await;
+                        if emit_composing {
+                            let _ = self
+                                .whatsapp
+                                .send_presence_with_session(
+                                    &msg.chat_jid,
+                                    PresenceState::Paused,
+                                    msg.session_role,
+                                )
+                                .await;
+                        }
+
+                        audit_tracker
+                            .complete_success(&agent_res.conversation_id, &agent_res.response_text)
+                            .await;
+                    }
+                }
 
                 Ok(())
             }
@@ -1082,6 +1114,248 @@ mod tests {
             "Expected live chat turns to resolve metacognitive predictions, got {}",
             stats.resolved_predictions
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct CannedResponseAgent {
+        reply: String,
+    }
+
+    #[async_trait::async_trait]
+    impl AgentEnginePort for CannedResponseAgent {
+        async fn execute_with_model(
+            &self,
+            _conversation_id: Option<&str>,
+            _prompt: &str,
+            _model_override: Option<&str>,
+        ) -> anyhow::Result<crate::core::ports::AgentResponse> {
+            Ok(crate::core::ports::AgentResponse {
+                conversation_id: "conv_soft_reply_01".to_string(),
+                response_text: self.reply.clone(),
+                duration_seconds: 0.1,
+            })
+        }
+        async fn get_model(&self) -> String {
+            "cli-default".to_string()
+        }
+        async fn set_model(&self, _model: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn is_authenticated(&self) -> bool {
+            true
+        }
+        async fn save_auth_token(&self, _token_content: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct TrackingWhatsApp {
+        sent_texts: Arc<tokio::sync::Mutex<Vec<(String, String)>>>,
+        sent_reactions: Arc<tokio::sync::Mutex<Vec<(String, String, String)>>>,
+        sent_presences: Arc<tokio::sync::Mutex<Vec<PresenceState>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl WhatsAppPort for TrackingWhatsApp {
+        async fn send_text(&self, to: &str, text: &str, _qid: Option<&str>) -> anyhow::Result<()> {
+            self.sent_texts.lock().await.push((to.to_string(), text.to_string()));
+            Ok(())
+        }
+        async fn send_reaction(&self, chat_jid: &str, message_id: &str, emoji: &str) -> anyhow::Result<()> {
+            self.sent_reactions.lock().await.push((
+                chat_jid.to_string(),
+                message_id.to_string(),
+                emoji.to_string(),
+            ));
+            Ok(())
+        }
+        async fn send_presence(&self, _to: &str, state: PresenceState) -> anyhow::Result<()> {
+            self.sent_presences.lock().await.push(state);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn test_soft_quoted_reply_silent_skip_emits_no_message_no_typing_and_clean_session() {
+        use crate::adapters::driven::SqliteSessionStore;
+        use crate::core::domain::{ActionAuditFilter, Platform, QuotedMessage, Sender, SessionRole};
+
+        let dir = std::env::temp_dir().join(format!("aina_soft_skip_e2e_{}", rand::random::<u32>()));
+        let db_file = dir.join("aina.db");
+        let store: Arc<dyn SessionStorePort> = Arc::new(SqliteSessionStore::new(&db_file).unwrap());
+        let bot_jid = "6289900000001@s.whatsapp.net";
+        let group_jid = "1203638880001@g.us";
+        let sent_texts = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let sent_reactions = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let sent_presences = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+
+        let wa = Arc::new(TrackingWhatsApp {
+            sent_texts: Arc::clone(&sent_texts),
+            sent_reactions: Arc::clone(&sent_reactions),
+            sent_presences: Arc::clone(&sent_presences),
+        });
+        let agent = Arc::new(CannedResponseAgent {
+            reply: "[NO_REPLY]".to_string(),
+        });
+        let persona = Arc::new(PersonaEngine::new(
+            "Aina".to_string(),
+            "Org".to_string(),
+            "6281110000001@s.whatsapp.net".to_string(),
+            "Asia/Jakarta".to_string(),
+            7,
+            "id".to_string(),
+            "http://localhost:8080".to_string(),
+            bot_jid.to_string(),
+            None,
+        ));
+
+        let usecase = ProcessIncomingMessageUseCase::new(
+            Arc::clone(&store),
+            agent,
+            wa,
+            persona,
+            bot_jid.to_string(),
+            "Aina".to_string(),
+            None,
+        );
+
+        let msg = IncomingMessage {
+            id: "MSG_SOFT_SKIP_1".to_string(),
+            platform: Platform::WhatsApp,
+            session_role: SessionRole::PrimaryBot,
+            chat_jid: group_jid.to_string(),
+            chat_type: ChatType::Group,
+            sender: Sender {
+                jid: "6281110000001@s.whatsapp.net".to_string(),
+                name: Some("Andi".to_string()),
+                alt_jid: None,
+            },
+            text: "@6281110000002 nih liat jadwal dari Aina".to_string(),
+            timestamp: 1_796_000_000,
+            is_from_me: false,
+            quoted_message: Some(QuotedMessage {
+                id: "MSG_BOT_OLD".to_string(),
+                sender_jid: bot_jid.to_string(),
+                text: "Jadwal rapat besok jam 09.00 WIB".to_string(),
+                remote_jid: None,
+            }),
+            mentioned_jids: vec!["6281110000002@s.whatsapp.net".to_string()],
+            is_bot_mentioned: false,
+            bot_lid: None,
+            has_media: false,
+            media_type: None,
+            media_path: None,
+        };
+
+        usecase.execute(msg).await.unwrap();
+
+        assert!(sent_texts.lock().await.is_empty(), "Silent skip must send 0 chat bubbles");
+        assert!(sent_reactions.lock().await.is_empty(), "Silent skip must send 0 reactions");
+        assert!(
+            sent_presences.lock().await.is_empty(),
+            "Soft quoted reply silent skip must emit zero Composing/Paused ghost-typing"
+        );
+        assert!(
+            store.get_conversation_id(group_jid).await.unwrap().is_none(),
+            "Fresh silent skip must not persist a throwaway conversation_id in chats"
+        );
+        let history = store.get_recent_messages(group_jid, None, 10).await.unwrap();
+        assert_eq!(history.len(), 1, "Only incoming group message should be recorded, no bot reply");
+        assert!(!history[0].is_from_me);
+
+        let audits = store
+            .query_action_audits(&ActionAuditFilter {
+                chat_jid: Some(group_jid.to_string()),
+                limit: Some(10),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(audits.len(), 1);
+        assert_eq!(audits[0].status, "silent_skip");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_soft_quoted_reply_react_directive_sends_reaction_only() {
+        use crate::adapters::driven::SqliteSessionStore;
+        use crate::core::domain::{Platform, QuotedMessage, Sender, SessionRole};
+
+        let dir = std::env::temp_dir().join(format!("aina_soft_react_e2e_{}", rand::random::<u32>()));
+        let db_file = dir.join("aina.db");
+        let store: Arc<dyn SessionStorePort> = Arc::new(SqliteSessionStore::new(&db_file).unwrap());
+        let bot_jid = "6289900000001@s.whatsapp.net";
+        let group_jid = "1203638880002@g.us";
+        let sent_texts = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let sent_reactions = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let sent_presences = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+
+        let wa = Arc::new(TrackingWhatsApp {
+            sent_texts: Arc::clone(&sent_texts),
+            sent_reactions: Arc::clone(&sent_reactions),
+            sent_presences: Arc::clone(&sent_presences),
+        });
+        let agent = Arc::new(CannedResponseAgent {
+            reply: "[REACT:👍]".to_string(),
+        });
+        let persona = Arc::new(PersonaEngine::new(
+            "Aina".to_string(),
+            "Org".to_string(),
+            "6281110000001@s.whatsapp.net".to_string(),
+            "Asia/Jakarta".to_string(),
+            7,
+            "id".to_string(),
+            "http://localhost:8080".to_string(),
+            bot_jid.to_string(),
+            None,
+        ));
+
+        let usecase = ProcessIncomingMessageUseCase::new(
+            Arc::clone(&store),
+            agent,
+            wa,
+            persona,
+            bot_jid.to_string(),
+            "Aina".to_string(),
+            None,
+        );
+
+        let msg = IncomingMessage {
+            id: "MSG_SOFT_REACT_1".to_string(),
+            platform: Platform::WhatsApp,
+            session_role: SessionRole::PrimaryBot,
+            chat_jid: group_jid.to_string(),
+            chat_type: ChatType::Group,
+            sender: Sender {
+                jid: "6281110000001@s.whatsapp.net".to_string(),
+                name: Some("Andi".to_string()),
+                alt_jid: None,
+            },
+            text: "Keren nih rangkumannya cepet banget".to_string(),
+            timestamp: 1_796_000_000,
+            is_from_me: false,
+            quoted_message: Some(QuotedMessage {
+                id: "MSG_BOT_OLD_2".to_string(),
+                sender_jid: bot_jid.to_string(),
+                text: "Berikut ringkasan notulen rapat...".to_string(),
+                remote_jid: None,
+            }),
+            mentioned_jids: vec![],
+            is_bot_mentioned: false,
+            bot_lid: None,
+            has_media: false,
+            media_type: None,
+            media_path: None,
+        };
+
+        usecase.execute(msg).await.unwrap();
+
+        assert!(sent_texts.lock().await.is_empty(), "Reaction directive must send 0 chat bubbles");
+        let reactions = sent_reactions.lock().await.clone();
+        assert_eq!(reactions.len(), 1);
+        assert_eq!(reactions[0], (group_jid.to_string(), "MSG_SOFT_REACT_1".to_string(), "👍".to_string()));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
