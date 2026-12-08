@@ -191,6 +191,14 @@ struct ModelRecoveryState {
     skip_effort: bool,
     omit_model_flag_used: bool,
     omit_model_flag: bool,
+    dropped_stale_conversation: bool,
+}
+
+fn is_stale_conversation_error(err: &str) -> bool {
+    let lower = err.to_lowercase();
+    (lower.contains("conversation") && lower.contains("not found"))
+        || lower.contains("unknown conversation")
+        || lower.contains("session not found")
 }
 
 impl AntigravityCliAdapter {
@@ -461,6 +469,19 @@ impl AntigravityCliAdapter {
                     format!("Process exited with status code {:?}", output.status.code())
                 };
 
+                if target_conv_id.is_some()
+                    && !recovery.dropped_stale_conversation
+                    && is_stale_conversation_error(&err_msg)
+                {
+                    warn!(
+                        "Stale conversation {:?} no longer exists on CLI ({}). Dropping --conversation and retrying with fresh session.",
+                        target_conv_id, err_msg
+                    );
+                    recovery.dropped_stale_conversation = true;
+                    target_conv_id = None;
+                    continue;
+                }
+
                 if self
                     .attempt_model_recovery(
                         &bin_path,
@@ -547,6 +568,19 @@ impl AntigravityCliAdapter {
                                     duration
                                 },
                             });
+                        }
+
+                        if target_conv_id.is_some()
+                            && !recovery.dropped_stale_conversation
+                            && is_stale_conversation_error(&err_text)
+                        {
+                            warn!(
+                                "Stale conversation {:?} no longer exists on CLI ({}). Dropping --conversation and retrying with fresh session.",
+                                target_conv_id, err_text
+                            );
+                            recovery.dropped_stale_conversation = true;
+                            target_conv_id = None;
+                            continue;
                         }
 
                         if self
@@ -1107,6 +1141,55 @@ printf '{"conversation_id":"cli_def_1","status":"SUCCESS","response":"CLI_DEFAUL
         assert_eq!(res.response_text, "CLI_DEFAULT_OK");
         let catalog = adapter.list_models().await;
         assert_eq!(catalog.models.first().map(|m| m.id.as_str()), Some("cli-default"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_stale_conversation_id_recovers_with_fresh_session() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("aina_stale_conv_test_{}", rand::random::<u32>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script_path = dir.join("fake_agy_stale_conv.sh");
+        let script = r#"#!/bin/sh
+if [ "$1" = "models" ]; then
+  printf 'gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n'
+  exit 0
+fi
+for arg in "$@"; do
+  if [ "$arg" = "--conversation" ]; then
+    echo 'error: conversation "df49484c-a467-4d38-8cbe-b86449a3d6f4" not found' >&2
+    exit 1
+  fi
+done
+printf '{"conversation_id":"fresh_conv_999","status":"SUCCESS","response":"RECOVERED_FRESH_SESSION"}\n'
+"#;
+        std::fs::write(&script_path, script).unwrap();
+        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let pool = vec![AccountToken::new(
+            1,
+            "Test-Account".to_string(),
+            Some("test@example.com".to_string()),
+            "tok1".to_string(),
+        )];
+        let adapter = AntigravityCliAdapter::with_pool_manager(
+            &script_path,
+            "cli-default",
+            &dir,
+            15,
+            "http://127.0.0.1:8080",
+            "secret",
+            Arc::new(TokenPoolManager::with_pool(pool)),
+        );
+
+        let res = adapter
+            .execute(Some("df49484c-a467-4d38-8cbe-b86449a3d6f4"), "hello")
+            .await
+            .unwrap();
+        assert_eq!(res.conversation_id, "fresh_conv_999");
+        assert_eq!(res.response_text, "RECOVERED_FRESH_SESSION");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
