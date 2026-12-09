@@ -14,7 +14,7 @@ use tracing::{error, warn};
 
 use super::account_pool::{
     extract_email_from_token, extract_quota_cooldown_duration, is_auth_error, is_quota_error,
-    is_transient_error, TokenPoolManager,
+    is_transient_error, is_upstream_not_found_error, AccountToken, TokenPoolManager,
 };
 use super::models::{
     effort_tier_for_model, fetch_models_from_agy_cli_with_binary, is_effort_unsupported_error,
@@ -184,6 +184,8 @@ impl AntigravityCliAdapter {
     }
 }
 
+const MAX_UPSTREAM_NOT_FOUND_RETRIES: usize = 2;
+
 #[derive(Default)]
 struct ModelRecoveryState {
     model_recovery_used: bool,
@@ -192,6 +194,7 @@ struct ModelRecoveryState {
     omit_model_flag_used: bool,
     omit_model_flag: bool,
     dropped_stale_conversation: bool,
+    upstream_not_found_retries: usize,
 }
 
 fn is_stale_conversation_error(err: &str) -> bool {
@@ -265,6 +268,135 @@ impl AntigravityCliAdapter {
                 active_model
             );
             return true;
+        }
+
+        false
+    }
+
+    /// Unified error-recovery dispatcher shared between non-zero process exit and JSON `"status":"error"` paths.
+    /// Returns `true` if `run_agent` should retry the loop after adjusting session/model/account state.
+    #[allow(clippy::too_many_arguments)]
+    async fn handle_recoverable_cli_error(
+        &self,
+        bin_path: &std::path::Path,
+        active_model: &mut String,
+        model_override: Option<&str>,
+        use_cli_default: bool,
+        target_conv_id: &mut Option<&str>,
+        active_acc: Option<&AccountToken>,
+        attempt: &mut usize,
+        max_attempts: usize,
+        err_msg: &str,
+        recovery: &mut ModelRecoveryState,
+    ) -> bool {
+        // 1. Stale `--conversation` UUID on CLI
+        if target_conv_id.is_some()
+            && !recovery.dropped_stale_conversation
+            && is_stale_conversation_error(err_msg)
+        {
+            warn!(
+                "Stale conversation {:?} no longer exists on CLI ({}). Dropping --conversation and retrying with fresh session.",
+                target_conv_id, err_msg
+            );
+            recovery.dropped_stale_conversation = true;
+            *target_conv_id = None;
+            return true;
+        }
+
+        // 2. Retired / unsupported model or `--effort` flag
+        if self
+            .attempt_model_recovery(bin_path, active_model, model_override, err_msg, recovery)
+            .await
+        {
+            return true;
+        }
+
+        // 3. Upstream CloudCode HTTP 404 (`NOT_FOUND: Requested entity was not found`) mid-turn glitch
+        if is_upstream_not_found_error(err_msg) {
+            if let Some(acc) = active_acc {
+                self.pool_manager
+                    .mark_cooldown(
+                        acc.id,
+                        Duration::from_secs(30),
+                        Some("Transient Upstream NOT_FOUND (HTTP 404)"),
+                    )
+                    .await;
+            }
+            if recovery.upstream_not_found_retries < MAX_UPSTREAM_NOT_FOUND_RETRIES {
+                recovery.upstream_not_found_retries += 1;
+                if target_conv_id.is_some() {
+                    *target_conv_id = None;
+                }
+                // If an explicit --model keeps 404-ing on retry #2, also fall back to AGY CLI default for this turn.
+                if !use_cli_default
+                    && recovery.upstream_not_found_retries >= 2
+                    && !recovery.omit_model_flag_used
+                {
+                    recovery.omit_model_flag_used = true;
+                    recovery.omit_model_flag = true;
+                    recovery.skip_effort = true;
+                    warn!(
+                        "Repeated upstream HTTP 404 with explicit model '{}'; falling back to AGY CLI default for retry {}/{}",
+                        active_model, recovery.upstream_not_found_retries, MAX_UPSTREAM_NOT_FOUND_RETRIES
+                    );
+                } else {
+                    let acc_desc = active_acc
+                        .map(|a| format!("#{} ({})", a.id, a.masked_email().unwrap_or_else(|| a.label.clone())))
+                        .unwrap_or_else(|| "unknown".to_string());
+                    warn!(
+                        "Upstream HTTP 404 (Requested entity was not found) on {}; retrying fresh session ({}/{})...",
+                        acc_desc, recovery.upstream_not_found_retries, MAX_UPSTREAM_NOT_FOUND_RETRIES
+                    );
+                }
+                tokio::time::sleep(Duration::from_millis(800)).await;
+                return true;
+            }
+            return false;
+        }
+
+        // 4. Quota, Auth, or Transient network/stream interruptions
+        let is_transient = is_transient_error(err_msg);
+        let is_quota = is_quota_error(err_msg);
+        let is_auth = is_auth_error(err_msg);
+
+        if let Some(acc) = active_acc {
+            if is_quota {
+                let cooldown = extract_quota_cooldown_duration(err_msg);
+                self.pool_manager
+                    .mark_cooldown(acc.id, cooldown, Some("Quota / Rate Limit Exceeded"))
+                    .await;
+            } else if is_auth {
+                self.pool_manager
+                    .mark_cooldown(acc.id, Duration::from_secs(72 * 3600), Some("Eligibility Check / Auth Required"))
+                    .await;
+            } else if is_transient {
+                self.pool_manager
+                    .mark_cooldown(acc.id, Duration::from_secs(60), Some("Transient Network / Stream Interruption"))
+                    .await;
+            }
+        }
+
+        if is_transient || is_quota || is_auth {
+            let next_attempt = *attempt + 1;
+            if next_attempt < max_attempts {
+                let acc_desc = active_acc
+                    .map(|a| format!("#{} ({})", a.id, a.masked_email().unwrap_or_else(|| a.label.clone())))
+                    .unwrap_or_else(|| "unknown".to_string());
+                warn!(
+                    "Attempt {}/{} failed on {} with recoverable error (quota={}, auth={}, transient={}). Retrying with next account...",
+                    next_attempt, max_attempts, acc_desc, is_quota, is_auth, is_transient
+                );
+                if is_transient && target_conv_id.is_some() {
+                    warn!(
+                        "Transient error on session {:?}. Dropping bloated session and retrying with fresh session.",
+                        target_conv_id
+                    );
+                    *target_conv_id = None;
+                }
+                *attempt = next_attempt;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                return true;
+            }
         }
 
         false
@@ -469,61 +601,22 @@ impl AntigravityCliAdapter {
                     format!("Process exited with status code {:?}", output.status.code())
                 };
 
-                if target_conv_id.is_some()
-                    && !recovery.dropped_stale_conversation
-                    && is_stale_conversation_error(&err_msg)
-                {
-                    warn!(
-                        "Stale conversation {:?} no longer exists on CLI ({}). Dropping --conversation and retrying with fresh session.",
-                        target_conv_id, err_msg
-                    );
-                    recovery.dropped_stale_conversation = true;
-                    target_conv_id = None;
-                    continue;
-                }
-
                 if self
-                    .attempt_model_recovery(
+                    .handle_recoverable_cli_error(
                         &bin_path,
                         &mut active_model,
                         model_override,
+                        use_cli_default,
+                        &mut target_conv_id,
+                        active_acc.as_ref(),
+                        &mut attempt,
+                        max_attempts,
                         &err_msg,
                         &mut recovery,
                     )
                     .await
                 {
                     continue;
-                }
-
-                let is_transient = is_transient_error(&err_msg);
-                let is_quota = is_quota_error(&err_msg);
-                let is_auth = is_auth_error(&err_msg);
-
-                if let Some(ref acc) = active_acc {
-                    if is_quota {
-                        let cooldown = extract_quota_cooldown_duration(&err_msg);
-                        self.pool_manager.mark_cooldown(acc.id, cooldown, Some("Quota / Rate Limit Exceeded")).await;
-                    } else if is_auth {
-                        self.pool_manager.mark_cooldown(acc.id, Duration::from_secs(72 * 3600), Some("Eligibility Check / Auth Required")).await;
-                    } else if is_transient {
-                        self.pool_manager.mark_cooldown(acc.id, Duration::from_secs(60), Some("Transient Network / Stream Interruption")).await;
-                    }
-                }
-
-                if is_transient || is_quota || is_auth {
-                    let next_attempt = attempt + 1;
-                    if next_attempt < max_attempts {
-                        let acc_desc = active_acc.as_ref()
-                            .map(|a| format!("#{} ({})", a.id, a.masked_email().unwrap_or_else(|| a.label.clone())))
-                            .unwrap_or_else(|| "unknown".to_string());
-                        warn!(
-                            "Attempt {}/{} failed on {} with recoverable error (quota={}, auth={}, transient={}). Retrying with next account...",
-                            next_attempt, max_attempts, acc_desc, is_quota, is_auth, is_transient
-                        );
-                        attempt = next_attempt;
-                        tokio::time::sleep(Duration::from_millis(500)).await;
-                        continue;
-                    }
                 }
 
                 let acc_tag = active_acc.as_ref()
@@ -548,8 +641,6 @@ impl AntigravityCliAdapter {
                 Some(p) => {
                     if p.status.to_lowercase() == "error" {
                         let err_text = p.error.unwrap_or_else(|| "Unknown error from CLI".to_string());
-                        let is_err_quota = is_quota_error(&err_text);
-                        let is_err_auth = is_auth_error(&err_text);
                         let is_err_transient = is_transient_error(&err_text);
 
                         // If model already produced a valid, non-empty response before stream interrupted, salvage it!
@@ -570,60 +661,22 @@ impl AntigravityCliAdapter {
                             });
                         }
 
-                        if target_conv_id.is_some()
-                            && !recovery.dropped_stale_conversation
-                            && is_stale_conversation_error(&err_text)
-                        {
-                            warn!(
-                                "Stale conversation {:?} no longer exists on CLI ({}). Dropping --conversation and retrying with fresh session.",
-                                target_conv_id, err_text
-                            );
-                            recovery.dropped_stale_conversation = true;
-                            target_conv_id = None;
-                            continue;
-                        }
-
                         if self
-                            .attempt_model_recovery(
+                            .handle_recoverable_cli_error(
                                 &bin_path,
                                 &mut active_model,
                                 model_override,
+                                use_cli_default,
+                                &mut target_conv_id,
+                                active_acc.as_ref(),
+                                &mut attempt,
+                                max_attempts,
                                 &err_text,
                                 &mut recovery,
                             )
                             .await
                         {
                             continue;
-                        }
-
-                        if let Some(ref acc) = active_acc {
-                            if is_err_quota {
-                                let cooldown = extract_quota_cooldown_duration(&err_text);
-                                self.pool_manager.mark_cooldown(acc.id, cooldown, Some("Quota / Rate Limit Exceeded")).await;
-                            } else if is_err_auth {
-                                self.pool_manager.mark_cooldown(acc.id, Duration::from_secs(72 * 3600), Some("Eligibility Check / Auth Required")).await;
-                            } else if is_err_transient {
-                                self.pool_manager.mark_cooldown(acc.id, Duration::from_secs(60), Some("Transient Service Error")).await;
-                            }
-                        }
-                        if is_err_quota || is_err_auth || is_err_transient {
-                            let next_attempt = attempt + 1;
-                            if next_attempt < max_attempts {
-                                let acc_desc = active_acc.as_ref()
-                                    .map(|a| format!("#{} ({})", a.id, a.masked_email().unwrap_or_else(|| a.label.clone())))
-                                    .unwrap_or_else(|| "unknown".to_string());
-                                warn!(
-                                    "Attempt {}/{} returned error payload on {}. Retrying with next account...",
-                                    next_attempt, max_attempts, acc_desc
-                                );
-                                if is_err_transient && target_conv_id.is_some() {
-                                    warn!("Transient error on session {:?}. Dropping bloated session and retrying with fresh session.", target_conv_id);
-                                    target_conv_id = None;
-                                }
-                                attempt = next_attempt;
-                                tokio::time::sleep(Duration::from_millis(500)).await;
-                                continue;
-                            }
                         }
                         let acc_tag = active_acc.as_ref()
                             .map(|a| format!("[Akun #{} ({})] ", a.id, a.masked_email().unwrap_or_else(|| a.label.clone())))
@@ -1190,6 +1243,127 @@ printf '{"conversation_id":"fresh_conv_999","status":"SUCCESS","response":"RECOV
             .unwrap();
         assert_eq!(res.conversation_id, "fresh_conv_999");
         assert_eq!(res.response_text, "RECOVERED_FRESH_SESSION");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_runtime_retries_upstream_not_found_404_with_fresh_session_and_succeeds() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("aina_upstream_404_test_{}", rand::random::<u32>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script_path = dir.join("fake_agy_404.sh");
+        let counter_path = dir.join("calls.txt");
+        let script = format!(
+            r#"#!/bin/sh
+if [ "$1" = "models" ]; then
+  printf 'gemini-4-neon-high\tGemini 4 Neon (High)\n'
+  exit 0
+fi
+has_conv=0
+for arg in "$@"; do
+  if [ "$arg" = "--conversation" ]; then
+    has_conv=1
+  fi
+done
+count=0
+if [ -f "{counter}" ]; then
+  count=$(cat "{counter}")
+fi
+count=$((count + 1))
+echo "$count" > "{counter}"
+if [ "$count" -eq 1 ]; then
+  echo 'error: NOT_FOUND (code 404): Requested entity was not found.' >&2
+  echo 'AGY_ERROR: {{"short_error":"NOT_FOUND (code 404): Requested entity was not found.","status":"NOT_FOUND","error_code":404,"code_kind":"http","retryable":false,"error_id":"test-404-1"}}' >&2
+  exit 1
+fi
+if [ "$has_conv" -eq 1 ]; then
+  echo "error: expected --conversation to be dropped on 404 retry" >&2
+  exit 1
+fi
+printf '{{"conversation_id":"recovered_404_conv","status":"SUCCESS","response":"RECOVERED_AFTER_404"}}\n'
+"#,
+            counter = counter_path.display()
+        );
+        std::fs::write(&script_path, script).unwrap();
+        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let pool = vec![
+            AccountToken::new(1, "Account-1".to_string(), Some("quota@example.com".to_string()), "tok1".to_string()),
+            AccountToken::new(2, "Account-2".to_string(), Some("healthy@example.com".to_string()), "tok2".to_string()),
+        ];
+        let manager = Arc::new(TokenPoolManager::with_pool(pool));
+        // Simulate exact production scenario: Account #1 in quota cooldown, Account #2 hits 404 once.
+        manager
+            .mark_cooldown(1, Duration::from_secs(1800), Some("Quota / Rate Limit Exceeded"))
+            .await;
+
+        let adapter = AntigravityCliAdapter::with_pool_manager(
+            &script_path,
+            "cli-default",
+            &dir,
+            15,
+            "http://127.0.0.1:8080",
+            "secret",
+            manager,
+        );
+
+        let res = adapter
+            .execute(Some("old-conv-id"), "cek sumber data")
+            .await
+            .unwrap();
+        assert_eq!(res.conversation_id, "recovered_404_conv");
+        assert_eq!(res.response_text, "RECOVERED_AFTER_404");
+        assert_eq!(std::fs::read_to_string(&counter_path).unwrap().trim(), "2");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_runtime_upstream_not_found_404_on_explicit_model_falls_back_to_cli_default() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("aina_explicit_404_test_{}", rand::random::<u32>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script_path = dir.join("fake_agy_explicit_404.sh");
+        let script = r#"#!/bin/sh
+if [ "$1" = "models" ]; then
+  exit 1
+fi
+has_model=0
+for arg in "$@"; do
+  if [ "$arg" = "--model" ]; then
+    has_model=1
+  fi
+done
+if [ "$has_model" -eq 1 ]; then
+  echo 'error: NOT_FOUND (code 404): Requested entity was not found.' >&2
+  exit 1
+fi
+printf '{"conversation_id":"fallback_404_conv","status":"SUCCESS","response":"FALLBACK_CLI_DEFAULT_OK"}\n'
+"#;
+        std::fs::write(&script_path, script).unwrap();
+        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let pool = vec![AccountToken::new(
+            1,
+            "Test-Account".to_string(),
+            Some("test@example.com".to_string()),
+            "tok1".to_string(),
+        )];
+        let adapter = AntigravityCliAdapter::with_pool_manager(
+            &script_path,
+            "gemini-4-neon-high",
+            &dir,
+            15,
+            "http://127.0.0.1:8080",
+            "secret",
+            Arc::new(TokenPoolManager::with_pool(pool)),
+        );
+
+        let res = adapter.execute(None, "hello").await.unwrap();
+        assert_eq!(res.response_text, "FALLBACK_CLI_DEFAULT_OK");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -195,6 +195,20 @@ pub fn is_auth_error(s: &str) -> bool {
         || lower.contains("invalid_grant")
 }
 
+/// Detects transient upstream CloudCode / AGY HTTP 404 errors mid-turn
+/// (e.g. `NOT_FOUND (code 404): Requested entity was not found.` or
+/// `AGY_ERROR: {"status":"NOT_FOUND","error_code":404,...}`).
+/// Explicitly excludes local CLI conversation-not-found errors handled separately.
+pub fn is_upstream_not_found_error(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    if lower.contains("conversation") && lower.contains("not found") {
+        return false;
+    }
+    lower.contains("requested entity was not found")
+        || (lower.contains("not_found") && lower.contains("404"))
+        || (lower.contains("\"status\":\"not_found\"") && lower.contains("\"error_code\":404"))
+}
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tracing::{info, warn};
@@ -457,10 +471,20 @@ impl TokenPoolManager {
                 pick.1.clone()
             }
         } else {
-            // Fallback: pick account with lowest in_flight even if in cooldown to avoid total starvation
-            pool.iter()
-                .min_by_key(|a| a.in_flight.load(Ordering::Relaxed))
-                .cloned()
+            // Fallback: pick account with lowest in_flight and shortest remaining cooldown
+            // so a brief transient glitch (e.g. 30s) beats a multi-hour quota or 72h auth cooldown.
+            let mut candidates: Vec<(usize, std::time::Instant, usize, AccountToken)> =
+                Vec::with_capacity(pool.len());
+            for (idx, acc) in pool.iter().enumerate() {
+                let inf = acc.in_flight.load(Ordering::Relaxed);
+                let until = (*acc.cooldown_until.read().await).unwrap_or(now);
+                let rr_offset = (n + idx - (rr_start_idx + attempt) % n) % n;
+                candidates.push((inf, until, rr_offset, acc.clone()));
+            }
+            candidates
+                .into_iter()
+                .min_by_key(|(inf, until, rr_offset, _)| (*inf, *until, *rr_offset))
+                .map(|(_, _, _, acc)| acc)
                 .unwrap_or_else(|| pool[(rr_start_idx + attempt) % pool.len()].clone())
         };
 
@@ -785,6 +809,36 @@ mod tests {
         let auth_err = "Eligibility check failed: Your account is not eligible for Antigravity.";
         assert!(is_auth_error(auth_err));
         assert!(!is_transient_error(auth_err));
+
+        // 5. Upstream CloudCode HTTP 404 (Requested entity was not found)
+        let agy_404 = "error: NOT_FOUND (code 404): Requested entity was not found.\nAGY_ERROR: {\"short_error\":\"NOT_FOUND (code 404): Requested entity was not found.\",\"status\":\"NOT_FOUND\",\"error_code\":404,\"code_kind\":\"http\",\"retryable\":false}";
+        assert!(is_upstream_not_found_error(agy_404));
+        assert!(!is_upstream_not_found_error(
+            "error: conversation \"df49484c-a467-4d38-8cbe-b86449a3d6f4\" not found"
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_pool_fallback_prefers_shortest_cooldown_when_all_accounts_cooled_down() {
+        let pool = vec![
+            AccountToken::new(1, "Account-1".to_string(), Some("quota@example.com".to_string()), "tok1".to_string()),
+            AccountToken::new(2, "Account-2".to_string(), Some("transient@example.com".to_string()), "tok2".to_string()),
+        ];
+        let manager = TokenPoolManager::with_pool(pool);
+
+        // Account 1 has a 1-hour quota cooldown; Account 2 only has a 30-second transient cooldown.
+        manager
+            .mark_cooldown(1, Duration::from_secs(3600), Some("Quota / Rate Limit Exceeded"))
+            .await;
+        manager
+            .mark_cooldown(2, Duration::from_secs(30), Some("Transient Upstream NOT_FOUND (HTTP 404)"))
+            .await;
+
+        let lease = manager.lease_next_token(0).await.unwrap();
+        assert_eq!(
+            lease.token.id, 2,
+            "Fallback when all accounts are cooled down must prefer shortest cooldown over long quota cooldown"
+        );
     }
 
     #[tokio::test]

@@ -156,24 +156,50 @@ if [ -z "$RESOLVED_KB_DIR" ] && { [ -d "/app/data/knowledge-base/.git" ] || [ -d
     RESOLVED_KB_DIR="/app/data/knowledge-base"
 fi
 
-# Multi-entry skills.json discovery bridge for Antigravity CLI (includes plugged KB skills if any)
-python3 - "$WS_PATH" "$RESOLVED_KB_DIR" << 'PYEOF' 2>/dev/null || true
+# Multi-entry skills.json discovery bridge for Antigravity CLI (agy >= 1.5.27 enforces strict workspace containment):
+# 1) Workspace `.agents/skills.json` holds ONLY paths whose realpath stays strictly inside `$WS_PATH`.
+# 2) Global `~/.gemini/config/skills.json` declares external absolute skill roots (core, persistent custom skills, plugged KB).
+python3 - "$WS_PATH" "$RESOLVED_KB_DIR" "${HOME:-/root}/.gemini/config" << 'PYEOF' 2>/dev/null || true
 import json, os, sys
-ws, kb = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 else "")
-entries = [
-    {"path": "/app/skills"},
-    {"path": "/app/data/custom-skills"},
-    {"path": "skills"},
-    {"path": "data/custom-skills"},
-]
+
+ws = sys.argv[1]
+kb = sys.argv[2] if len(sys.argv) > 2 else ""
+global_cfg = sys.argv[3] if len(sys.argv) > 3 else "/root/.gemini/config"
+ws_real = os.path.realpath(ws)
+
+def is_within_workspace(rel_or_abs):
+    cand = rel_or_abs if os.path.isabs(rel_or_abs) else os.path.join(ws, rel_or_abs)
+    real = os.path.realpath(cand)
+    return real == ws_real or real.startswith(ws_real + os.sep)
+
+ws_entries = []
+if is_within_workspace("skills"):
+    ws_entries.append({"path": "skills"})
+
+global_entries = []
+for ext in ("/app/skills", "/app/data/custom-skills"):
+    if os.path.isdir(ext):
+        global_entries.append({"path": ext})
+
 if kb and os.path.isdir(kb):
     for sub in (".agents/skills", "skills"):
         p = os.path.join(kb, sub)
-        if os.path.isdir(p) and not any(e["path"] == p for e in entries):
-            entries.append({"path": p})
+        if os.path.isdir(p):
+            if is_within_workspace(p):
+                rel = os.path.relpath(os.path.realpath(p), ws_real)
+                if not any(e["path"] == rel for e in ws_entries):
+                    ws_entries.append({"path": rel})
+            elif not any(e["path"] == p for e in global_entries):
+                global_entries.append({"path": p})
+
 os.makedirs(os.path.join(ws, ".agents"), exist_ok=True)
 with open(os.path.join(ws, ".agents", "skills.json"), "w") as f:
-    json.dump({"entries": entries}, f, indent=2)
+    json.dump({"entries": ws_entries}, f, indent=2)
+    f.write("\n")
+
+os.makedirs(global_cfg, exist_ok=True)
+with open(os.path.join(global_cfg, "skills.json"), "w") as f:
+    json.dump({"entries": global_entries}, f, indent=2)
     f.write("\n")
 PYEOF
 

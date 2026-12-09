@@ -323,6 +323,89 @@ impl KbPlugEngine {
         None
     }
 
+    fn default_global_agy_config_dir() -> Option<PathBuf> {
+        if let Ok(override_dir) = std::env::var("AINA_GLOBAL_AGY_CONFIG_DIR") {
+            let trimmed = override_dir.trim();
+            if !trimmed.is_empty() {
+                return Some(PathBuf::from(trimmed));
+            }
+        }
+        if cfg!(test) {
+            return None;
+        }
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/root".to_string());
+        Some(PathBuf::from(home).join(".gemini").join("config"))
+    }
+
+    /// Writes workspace-contained `.agents/skills.json` (strictly respecting `agy >= 1.5.27`
+    /// workspace-root containment) and optionally updates global `~/.gemini/config/skills.json`
+    /// with out-of-workspace absolute skill roots (core, persistent custom skills, plugged KB).
+    pub fn write_skills_manifests(
+        workspace_dir: &Path,
+        kb_dir: Option<&Path>,
+        global_config_dir: Option<&Path>,
+    ) {
+        let ws_canon = std::fs::canonicalize(workspace_dir).unwrap_or_else(|_| workspace_dir.to_path_buf());
+        let is_within_ws = |cand: &Path| -> bool {
+            let resolved = std::fs::canonicalize(cand).unwrap_or_else(|_| cand.to_path_buf());
+            resolved.starts_with(&ws_canon)
+        };
+
+        let mut ws_entries: Vec<String> = Vec::new();
+        let ws_skills_sub = workspace_dir.join("skills");
+        if !ws_skills_sub.exists() || is_within_ws(&ws_skills_sub) {
+            ws_entries.push("skills".to_string());
+        }
+
+        let mut global_entries: Vec<String> = Vec::new();
+        for ext in ["/app/skills", "/app/data/custom-skills"] {
+            if Path::new(ext).is_dir() {
+                global_entries.push(ext.to_string());
+            }
+        }
+
+        if let Some(kb) = kb_dir {
+            for kb_sub in [kb.join(".agents").join("skills"), kb.join("skills")] {
+                if kb_sub.is_dir() {
+                    if is_within_ws(&kb_sub) {
+                        if let Ok(canon) = std::fs::canonicalize(&kb_sub) {
+                            if let Ok(rel) = canon.strip_prefix(&ws_canon) {
+                                let rel_str = rel.to_string_lossy().to_string();
+                                if !rel_str.is_empty() && !ws_entries.contains(&rel_str) {
+                                    ws_entries.push(rel_str);
+                                }
+                            }
+                        }
+                    } else {
+                        let s = kb_sub.to_string_lossy().to_string();
+                        if !global_entries.contains(&s) {
+                            global_entries.push(s);
+                        }
+                    }
+                }
+            }
+        }
+
+        let agents_dir = workspace_dir.join(".agents");
+        let _ = std::fs::create_dir_all(&agents_dir);
+        let ws_payload = serde_json::json!({
+            "entries": ws_entries.into_iter().map(|p| serde_json::json!({ "path": p })).collect::<Vec<_>>()
+        });
+        if let Ok(pretty) = serde_json::to_string_pretty(&ws_payload) {
+            let _ = std::fs::write(agents_dir.join("skills.json"), format!("{}\n", pretty));
+        }
+
+        if let Some(gdir) = global_config_dir {
+            let _ = std::fs::create_dir_all(gdir);
+            let global_payload = serde_json::json!({
+                "entries": global_entries.into_iter().map(|p| serde_json::json!({ "path": p })).collect::<Vec<_>>()
+            });
+            if let Ok(pretty) = serde_json::to_string_pretty(&global_payload) {
+                let _ = std::fs::write(gdir.join("skills.json"), format!("{}\n", pretty));
+            }
+        }
+    }
+
     /// Connects skills found inside `<kb_dir>` into `<workspace>/.agents/skills/` and updates `skills.json`.
     /// Never overwrites real non-symlink built-in skill directories.
     pub fn sync_plugged_kb_skills(workspace_dir: &Path, kb_dir: &Path) -> Vec<String> {
@@ -349,33 +432,8 @@ impl KbPlugEngine {
             }
         }
 
-        // Write unified skills.json bridge
-        let skills_json_path = workspace_dir.join(".agents").join("skills.json");
-        let mut entry_paths: Vec<String> = Vec::new();
-        for base in [
-            "/app/skills",
-            "/app/data/custom-skills",
-            "skills",
-            "data/custom-skills",
-        ] {
-            entry_paths.push(base.to_string());
-        }
-        for kb_sub in [kb_dir.join(".agents").join("skills"), kb_dir.join("skills")] {
-            if kb_sub.is_dir() {
-                let s = kb_sub.to_string_lossy().to_string();
-                if !entry_paths.contains(&s) {
-                    entry_paths.push(s);
-                }
-            }
-        }
-        let entries_json: Vec<serde_json::Value> = entry_paths
-            .into_iter()
-            .map(|p| serde_json::json!({ "path": p }))
-            .collect();
-        let payload = serde_json::json!({ "entries": entries_json });
-        if let Ok(pretty) = serde_json::to_string_pretty(&payload) {
-            let _ = std::fs::write(&skills_json_path, format!("{}\n", pretty));
-        }
+        let global_dir = Self::default_global_agy_config_dir();
+        Self::write_skills_manifests(workspace_dir, Some(kb_dir), global_dir.as_deref());
 
         linked
     }
@@ -505,19 +563,9 @@ impl KbPlugEngine {
             }
         }
 
-        // Restore default skills.json without external KB paths
-        let skills_json_path = workspace_dir.join(".agents").join("skills.json");
-        let default_payload = serde_json::json!({
-            "entries": [
-                { "path": "/app/skills" },
-                { "path": "/app/data/custom-skills" },
-                { "path": "skills" },
-                { "path": "data/custom-skills" }
-            ]
-        });
-        if let Ok(pretty) = serde_json::to_string_pretty(&default_payload) {
-            let _ = std::fs::write(&skills_json_path, format!("{}\n", pretty));
-        }
+        // Restore default skills manifests without external KB paths
+        let global_dir = Self::default_global_agy_config_dir();
+        Self::write_skills_manifests(workspace_dir, None, global_dir.as_deref());
 
         Ok(removed_links)
     }
@@ -716,6 +764,19 @@ mod tests {
 
         let resolved = KbPlugEngine::resolve_effective_kb_dir(&ws, Some(&data_dir));
         assert_eq!(resolved, fs::canonicalize(&ext_kb).unwrap());
+
+        // Workspace `.agents/skills.json` must NEVER contain paths escaping workspace root (agy >= 1.5.27)
+        let ws_skills_json = fs::read_to_string(ws.join(".agents").join("skills.json")).unwrap();
+        assert!(ws_skills_json.contains("\"skills\""));
+        assert!(!ws_skills_json.contains("/app/skills"));
+        assert!(!ws_skills_json.contains("custom-skills"));
+        assert!(!ws_skills_json.contains("external-team-kb"));
+
+        // Global manifest receives external KB skill paths cleanly
+        let mock_global = base.join("global_cfg");
+        KbPlugEngine::write_skills_manifests(&ws, Some(&ext_kb), Some(&mock_global));
+        let global_json = fs::read_to_string(mock_global.join("skills.json")).unwrap();
+        assert!(global_json.contains("external-team-kb"));
 
         // Phase 27 Composition Probe should detect core-skill collision + duplicate workspace knowledge
         let probe = KbPlugEngine::probe_composition(&ws, &resolved);
