@@ -293,12 +293,6 @@ impl WhatsmeowHttpAdapter {
             }
         }
 
-        info!("Presence updated to '{}' for {} (role: {:?}, session: {:?})", state_str, to_jid, session_role, session_id);
-
-        self.presence_tracker
-            .record(to_jid, state_str, &format!("{:?}", session_role), "gateway_send")
-            .await;
-
         let mut req = self
             .client
             .post(&url)
@@ -309,13 +303,37 @@ impl WhatsmeowHttpAdapter {
             req = req.header("X-Session-ID", sid).header("Session-Id", sid);
         }
 
-        let res = req.json(&body).send().await;
-
-        if let Err(e) = res {
-            warn!("Presence update failed (non-critical): {}", e);
+        match req.json(&body).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                info!(
+                    "Presence updated to '{}' for {} (role: {:?}, session: {:?})",
+                    state_str, to_jid, session_role, session_id
+                );
+                self.presence_tracker
+                    .record(to_jid, state_str, &format!("{:?}", session_role), "gateway_send")
+                    .await;
+                Ok(())
+            }
+            Ok(resp) => {
+                let status = resp.status();
+                let err_body = resp.text().await.unwrap_or_default();
+                if matches!(state, PresenceState::Paused) {
+                    let _ = self.presence_tracker.clear_active(Some(to_jid)).await;
+                }
+                warn!(
+                    "Presence update '{}' rejected for {} (HTTP {}): {}",
+                    state_str, to_jid, status, err_body
+                );
+                anyhow::bail!("Presence update HTTP {} for {}: {}", status, to_jid, err_body);
+            }
+            Err(e) => {
+                if matches!(state, PresenceState::Paused) {
+                    let _ = self.presence_tracker.clear_active(Some(to_jid)).await;
+                }
+                warn!("Presence update '{}' failed for {}: {}", state_str, to_jid, e);
+                Err(e.into())
+            }
         }
-
-        Ok(())
     }
 
     async fn send_reaction_internal(
@@ -434,5 +452,62 @@ impl WhatsAppPort for WhatsmeowHttpAdapter {
     ) -> anyhow::Result<()> {
         let session_id = self.resolve_session_id(session_role);
         self.send_reaction_internal(to_jid, message_id, emoji, session_id, session_role).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{http::StatusCode, routing::post, Router};
+
+    async fn spawn_presence_mock(status: StatusCode) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/api/v1/chats/presence",
+            post(move || async move { (status, "{\"error\":\"mock\"}") }),
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("http://{}", addr)
+    }
+
+    #[tokio::test]
+    async fn test_send_presence_records_only_on_http_success() {
+        let ok_base = spawn_presence_mock(StatusCode::OK).await;
+        let tracker = Arc::new(crate::core::domain::PresenceTracker::new());
+        let adapter = WhatsmeowHttpAdapter::new(
+            &ok_base,
+            "k",
+            "/api/v1/messages/send-text",
+            "/api/v1/chats/presence",
+        )
+        .with_presence_tracker(Arc::clone(&tracker));
+
+        adapter
+            .send_presence("6285772372655@s.whatsapp.net", PresenceState::Composing)
+            .await
+            .expect("200 OK should succeed");
+        assert!(tracker.is_composing("6285772372655@s.whatsapp.net").await);
+
+        let err_base = spawn_presence_mock(StatusCode::SERVICE_UNAVAILABLE).await;
+        let err_tracker = Arc::new(crate::core::domain::PresenceTracker::new());
+        let err_adapter = WhatsmeowHttpAdapter::new(
+            &err_base,
+            "k",
+            "/api/v1/messages/send-text",
+            "/api/v1/chats/presence",
+        )
+        .with_presence_tracker(Arc::clone(&err_tracker));
+
+        let res = err_adapter
+            .send_presence("6285772372655@s.whatsapp.net", PresenceState::Composing)
+            .await;
+        assert!(res.is_err(), "503 must return Err");
+        assert!(
+            !err_tracker.is_composing("6285772372655@s.whatsapp.net").await,
+            "failed composing call must not mark chat as composing"
+        );
     }
 }

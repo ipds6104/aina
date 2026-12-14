@@ -586,16 +586,6 @@ impl ProcessIncomingMessageUseCase {
                             .session_store
                             .complete_turn_progress_session(&capability.token)
                             .await;
-                        if emit_composing {
-                            let _ = self
-                                .whatsapp
-                                .send_presence_with_session(
-                                    &msg.chat_jid,
-                                    PresenceState::Paused,
-                                    msg.session_role,
-                                )
-                                .await;
-                        }
                         res
                     }
                     Err(e) => {
@@ -666,6 +656,16 @@ impl ProcessIncomingMessageUseCase {
                 // so the next substantive mention in the group still boots with a clean full prompt.
                 match delivery_outcome {
                     DeliveryOutcome::SilentSkip => {
+                        if emit_composing {
+                            let _ = self
+                                .whatsapp
+                                .send_presence_with_session(
+                                    &msg.chat_jid,
+                                    PresenceState::Paused,
+                                    msg.session_role,
+                                )
+                                .await;
+                        }
                         if existing_conv_id.is_some() {
                             let _ = self.session_store.touch_conversation_activity(&msg.chat_jid).await;
                         }

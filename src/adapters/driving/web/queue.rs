@@ -28,6 +28,17 @@ pub fn is_status_or_inquiry_command(text: &str) -> bool {
     crate::core::domain::is_in_flight_progress_inquiry(text)
 }
 
+/// Returns true when a direct message warrants immediate `composing` presence
+/// prior to waiting out the 3.5s multi-bubble debounce window.
+pub fn should_emit_eager_dm_composing(msg: &IncomingMessage) -> bool {
+    msg.chat_type == crate::core::domain::ChatType::DirectMessage
+        && msg.chat_jid != "status@broadcast"
+        && (!msg.text.trim().is_empty() || msg.has_media)
+        && !is_kill_or_cancel_command(&msg.text)
+        && !is_status_or_inquiry_command(&msg.text)
+        && crate::core::domain::detect_conversational_closing(&msg.text).is_none()
+}
+
 pub async fn dispatch_message_to_queue(state: &Arc<WebhookServerState>, msg: IncomingMessage) {
     let now_epoch = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -173,6 +184,20 @@ pub async fn dispatch_message_to_queue(state: &Arc<WebhookServerState>, msg: Inc
     }
 
     // 3. Normal Message Execution via Queue with Active Task Registration
+    // Emit eager composing immediately for non-trivial direct messages so users
+    // do not wait through the 3.5s debounce window without typing feedback.
+    if should_emit_eager_dm_composing(&msg) && !state.presence_tracker.is_composing(&msg.chat_jid).await {
+        let _ = state
+            .usecase
+            .whatsapp()
+            .send_presence_with_session(
+                &msg.chat_jid,
+                crate::core::domain::PresenceState::Composing,
+                msg.session_role,
+            )
+            .await;
+    }
+
     let uc = Arc::clone(&state.usecase);
     let state_ref = Arc::clone(state);
     // 3500ms (3.5s) debounce window to aggregate rapid consecutive typing bursts (e.g. multi-line thoughts)
@@ -206,12 +231,15 @@ pub async fn dispatch_message_to_queue(state: &Arc<WebhookServerState>, msg: Inc
                 active.remove(&chat_jid);
             }
 
-            // Always dismiss typing presence regardless of success, abort, or error
-            let _ = state_worker
-                .usecase
-                .whatsapp()
-                .send_presence_with_session(&chat_jid, crate::core::domain::PresenceState::Paused, session_role)
-                .await;
+            // Clear lingering typing presence only if composing is currently active
+            // (prevents spurious `paused` calls on ambient group records or ignored empty messages)
+            if state_worker.presence_tracker.is_composing(&chat_jid).await {
+                let _ = state_worker
+                    .usecase
+                    .whatsapp()
+                    .send_presence_with_session(&chat_jid, crate::core::domain::PresenceState::Paused, session_role)
+                    .await;
+            }
 
             match result {
                 Ok(inner_res) => inner_res,
@@ -359,6 +387,83 @@ pub async fn dispatch_incoming_message_to_queue<F, Fut>(
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::domain::{ChatType, Platform, Sender, SessionRole};
+
+    fn make_msg(chat_jid: &str, chat_type: ChatType, text: &str, has_media: bool) -> IncomingMessage {
+        IncomingMessage {
+            id: "MSG_1".to_string(),
+            platform: Platform::WhatsApp,
+            session_role: SessionRole::PrimaryBot,
+            chat_jid: chat_jid.to_string(),
+            chat_type,
+            sender: Sender {
+                jid: chat_jid.to_string(),
+                name: Some("Tester".to_string()),
+                alt_jid: None,
+            },
+            text: text.to_string(),
+            timestamp: 1700000000,
+            is_from_me: false,
+            quoted_message: None,
+            mentioned_jids: vec![],
+            is_bot_mentioned: false,
+            bot_lid: None,
+            has_media,
+            media_type: None,
+            media_path: None,
+        }
+    }
+
+    #[test]
+    fn test_should_emit_eager_dm_composing_rules() {
+        assert!(should_emit_eager_dm_composing(&make_msg(
+            "6285772372655@s.whatsapp.net",
+            ChatType::DirectMessage,
+            "Halo Aina",
+            false,
+        )));
+        assert!(should_emit_eager_dm_composing(&make_msg(
+            "6285772372655@s.whatsapp.net",
+            ChatType::DirectMessage,
+            "",
+            true,
+        )));
+        assert!(!should_emit_eager_dm_composing(&make_msg(
+            "120363432293033316@g.us",
+            ChatType::Group,
+            "Halo Aina",
+            false,
+        )));
+        assert!(!should_emit_eager_dm_composing(&make_msg(
+            "status@broadcast",
+            ChatType::DirectMessage,
+            "Story",
+            false,
+        )));
+        assert!(!should_emit_eager_dm_composing(&make_msg(
+            "6285772372655@s.whatsapp.net",
+            ChatType::DirectMessage,
+            "   ",
+            false,
+        )));
+        assert!(!should_emit_eager_dm_composing(&make_msg(
+            "6285772372655@s.whatsapp.net",
+            ChatType::DirectMessage,
+            "Makasih Aina",
+            false,
+        )));
+        assert!(!should_emit_eager_dm_composing(&make_msg(
+            "6285772372655@s.whatsapp.net",
+            ChatType::DirectMessage,
+            "kill",
+            false,
+        )));
     }
 }
 

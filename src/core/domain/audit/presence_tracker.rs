@@ -90,6 +90,11 @@ impl PresenceTracker {
         }
     }
 
+    pub async fn is_composing(&self, chat_jid: &str) -> bool {
+        let active = self.active.read().await;
+        active.contains_key(chat_jid)
+    }
+
     pub async fn clear_active(&self, chat_jid: Option<&str>) -> Vec<String> {
         let mut active = self.active.write().await;
         if let Some(jid) = chat_jid {
