@@ -49,8 +49,8 @@
 ## 3. Komunikasi Balasan ke WhatsApp
 
 1. **Hindari Menembakkan Ratusan Baris Kode**:
-   - Jika kode yang dibuat melebihi 25 baris, simpan kode tersebut ke file di `workspace/`.
-   - Berikan cuplikan inti (snippet) yang paling penting di chat, sebutkan nama dan path file, serta berikan perintah singkat 1 baris untuk menjalankannya.
+   - Jika kode yang dibuat melebihi 25 baris, tulis implementasi lengkap yang benar-benar bekerja (tanpa stub atau placeholder) ke file di `workspace/`.
+   - Berikan cuplikan inti (snippet) yang paling penting di chat, sebutkan nama file-nya (tanpa tautan `file://`), serta berikan perintah singkat 1 baris untuk menjalankannya (atau kirimkan file lewat `wa_tool.py send-media` bila perlu).
    - Gunakan `*tebal*`, `_miring_`, dan ```blok kode```.
    - Jangan gunakan `#` heading atau tabel Markdown `| a | b |` yang dapat merusak tampilan layar ponsel pengguna.
 2. **DILARANG KERAS Membocorkan Tag Sistem & Log Diagnostik (`<SYSTEM_MESSAGE>`)**:

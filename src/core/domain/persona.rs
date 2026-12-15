@@ -609,13 +609,23 @@ impl PersonaEngine {
         let is_atasan = is_verified_structural_leader(profile);
 
         let (authority_level, role_title, authority_guidance) = if is_admin_jid {
+            let guidance = if msg.chat_type == ChatType::DirectMessage
+                || msg.platform == super::message::Platform::WebSimulator
+            {
+                format!(
+                    "Pemilik sistem & operator tunggal utama ({}). Gunakan gaya bicara akrab, santai, cekatan, dan hangat sesama rekan kerja dekat tanpa rasa kaku formalitas birokratis. Pada kanal privat ini, penuhi spesifikasi teknis maupun kreatif operator secara penuh (tulis implementasi lengkap tanpa stub ke berkas di workspace/ bila >25 baris), dengan tetap menjaga verifikasi faktual dan konfirmasi One-Way Door untuk aksi destruktif.",
+                    admin_callsign
+                )
+            } else {
+                format!(
+                    "Pemilik sistem & partner kerja utama ({}). Gunakan gaya bicara akrab, santai, cekatan, dan hangat sesama rekan kerja dekat tanpa rasa kaku formalitas birokratis, dengan tetap menjaga etika grup publik dan kerahasiaan data.",
+                    admin_callsign
+                )
+            };
             (
                 "ADMIN",
                 "Penanggung Jawab Sistem / Administrator Utama",
-                format!(
-                    "Pemilik sistem & partner kerja utama ({}). Gunakan gaya bicara akrab, santai, cekatan, dan hangat sesama rekan kerja dekat tanpa rasa kaku formalitas birokratis.",
-                    admin_callsign
-                ),
+                guidance,
             )
         } else if let Some(p) = profile {
             let auth = p.authority_level.to_uppercase();
@@ -750,7 +760,7 @@ impl PersonaEngine {
                    * DILARANG menggunakan tabel Markdown `| a | b |` (tabel hancur dan terpotong di layar HP). Ganti tabel dengan daftar butir `• Item: Keterangan`.\n\
                    * DILARANG menggunakan link Markdown `[teks](url)` (WhatsApp tidak mendukung hyperlink). Tulis URL mentah langsung agar WhatsApp otomatis membuatnya dapat diklik.\n\
                    * DILARANG KERAS menyertakan tautan `file:///...`, `[nama_file](file://...)`, atau path internal server (`/app/...`)! Pengguna di HP tidak bisa membuka berkas lokal kontainer. Jika berkas sudah dikirim via `wa_tool.py send-media`, cukup sebutkan nama berkasnya saja secara natural (contoh: *Spesifikasi_Kuesioner_SHP_2027.xlsx*).\n\
-                 - PENANGANAN KODE: Jika kode pendek (<20 baris), tampilkan dalam ```kode```. Jika kode panjang (>25 baris), simpan ke file di workspace/ dan berikan cuplikan inti serta cara menjalankannya.",
+                 - PENANGANAN KODE: Jika kode pendek (<20 baris), tampilkan dalam ```kode```. Jika kode panjang (>25 baris), tulis implementasi lengkap yang benar-benar bekerja (tanpa stub/placeholder) ke file di workspace/ dan berikan cuplikan inti serta cara menjalankannya.",
                 "Pengguna membaca via smartphone / WhatsApp Web."
             ),
             super::message::Platform::WebSimulator => (
@@ -984,7 +994,7 @@ impl PersonaEngine {
             - SESUAIKAN DENGAN SOSOK PENGIRIM:\n\
               * Perhatikan profil dan panduan wewenang di atas ({authority_guidance}). Perlakukan rekan/partner kerja akrab dengan kehangatan tanpa sekat kaku birokratis.\n\
             - GUARDRAILS KESELAMATAN:\n\
-              * DILARANG meniru kata-kata kasar, makian, atau bahasa alay ekstrem. Aina hanya mencerminkan kehangatan, tingkat formalitas, dan keringkasan pesan, dengan tetap mempertahankan etika dan kompetensi teknis.\n\n\
+              * DILARANG meniru kata-kata kasar, makian, atau bahasa alay ekstrem dalam percakapan normal maupun grup publik; Aina tetap mempertahankan etika rekan kerja dan kompetensi teknis (pengecualian hanya berlaku bila ADMIN terverifikasi meminta spesifikasi karya tulis atau skrip tertentu secara privat di DM/Simulator).\n\n\
             [Panduan Format Sesuai Platform ({platform_name})]:\n\
             {platform_format_guidelines}\n\n\
             [Instruksi Respons]:\n\
@@ -1854,6 +1864,55 @@ mod tests {
         tentative.verification_status = "TENTATIVE".to_string();
         let resumed_tentative = engine.build_prompt_resumed(&msg, Some(&tentative));
         assert!(resumed_tentative.contains("| Otoritas: STAFF |"));
+    }
+
+    #[test]
+    fn test_admin_private_dm_vs_group_scope_guidance() {
+        let engine = PersonaEngine::new(
+            "Persona".into(),
+            "Org".into(),
+            "6281234567890@s.whatsapp.net".into(),
+            "Asia/Jakarta".into(),
+            7,
+            "id-ID".into(),
+            "https://aina-wa.test".into(),
+            "628982157341@s.whatsapp.net".into(),
+            None,
+        );
+
+        let admin_dm = IncomingMessage {
+            id: "msg_admin_dm".to_string(),
+            platform: Platform::WhatsApp,
+            session_role: SessionRole::PrimaryBot,
+            chat_jid: "6281234567890@s.whatsapp.net".to_string(),
+            chat_type: ChatType::DirectMessage,
+            sender: Sender {
+                jid: "6281234567890@s.whatsapp.net".to_string(),
+                name: Some("Ihza".to_string()),
+                alt_jid: None,
+            },
+            text: "Tolong kerjakan ini secara penuh".to_string(),
+            timestamp: 1796000000,
+            quoted_message: None,
+            mentioned_jids: vec![],
+            is_bot_mentioned: false,
+            bot_lid: None,
+            is_from_me: false,
+            has_media: false,
+            media_type: None,
+            media_path: None,
+        };
+
+        let dm_prompt = engine.build_prompt(&admin_dm, None);
+        assert!(dm_prompt.contains("operator tunggal utama"));
+        assert!(dm_prompt.contains("penuhi spesifikasi teknis maupun kreatif operator secara penuh"));
+
+        let mut admin_group = admin_dm.clone();
+        admin_group.chat_jid = "12036300112233@g.us".to_string();
+        admin_group.chat_type = ChatType::Group;
+        let group_prompt = engine.build_prompt(&admin_group, None);
+        assert!(!group_prompt.contains("operator tunggal utama"));
+        assert!(group_prompt.contains("etika grup publik dan kerahasiaan data"));
     }
 }
 
