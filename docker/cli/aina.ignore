@@ -1,4 +1,4 @@
-# Global ignore rules for Aina container search tools (rg / fd / grep-shim)
+# Global ignore rules for Aina container text search tools (rg / grep-shim)
 # Prevents recursive searches from hanging on caches, binaries, media, or large datasets.
 
 .git/
