@@ -66,6 +66,7 @@ For larger lists (e.g. 50–70 contacts, even on a warmed SIM sharing a group), 
 python3 skills/whatsmeow/scripts/wa_tool.py broadcast \
   --recipients "recipients.json" \
   --template "Halo Kak {name}, Anda diterima sebagai {role} SPKRT 2027 BPS Mempawah." \
+  --check-active \
   --delay-min 8.0 \
   --delay-max 18.0 \
   --batch-size 20 \
@@ -80,6 +81,7 @@ Available Flags:
 - `--recipients <path|json>`: Path to JSON/CSV file or inline JSON string.
 - `--csv-file <path>`: Explicit CSV input path (alternative to `--recipients`).
 - `--template <string>`: Message template containing `{placeholder}` variables.
+- `--check-active`: Pre-flight check via `POST /api/v1/user/check` (`IsOnWhatsApp`) and skip inactive/unregistered numbers automatically.
 - `--delay-min <float>`: Minimum delay in seconds between messages (default: 3.0; recommended 8.0+ for 50+ contacts).
 - `--delay-max <float>`: Maximum delay in seconds between messages (default: 6.0; recommended 18.0+ for 50+ contacts).
 - `--batch-size <int>`: Optional recipients per batch before cooldown pause (default: 0 = disabled; recommended 15–20 for 50+ contacts).
@@ -92,14 +94,20 @@ Available Flags:
 
 ---
 
-## 3. SOP: Verifying Message Delivery in Gateway Store
+## 3. SOP: Checking Active Numbers & Verifying Message Delivery Receipts
 
-> **Important Capability Boundary (Be Transparent to Users):**
-> - The current Whatsmeow gateway does **NOT** expose an `IsOnWhatsApp` active-number check endpoint yet.
-> - The current gateway logs `*events.Receipt` in memory only (not persisted in PostgreSQL), so `verify` confirms **only** that the outgoing `message_id` was accepted/stored by the gateway (`verification_scope: "gateway_store_only"`). It does **NOT** confirm recipient delivery (double tick) or read receipts (blue tick).
-> - Never tell users a message was "sudah diterima/dibaca di HP penerima" solely from `verify`.
+### Checking Active WhatsApp Numbers (`check-number`)
+Query `POST /api/v1/user/check` (`IsOnWhatsApp`, chunked automatically in batches of 50) before dispatching to large lists:
+```bash
+python3 skills/whatsmeow/scripts/wa_tool.py check-number --recipients "recipients.json"
+# or directly:
+python3 skills/whatsmeow/scripts/wa_tool.py check-number --phone "0896-9403-0497,0812-3456-7890"
+```
 
-To verify whether a specific Message ID returned during dispatch exists and is formally acknowledged in the gateway store:
+### Verifying Delivery & Read Receipts (`verify`)
+`verify` queries `GET /api/v1/messages/{id}/status` to return persisted WhatsApp receipts (`sent`, `delivered`, `read`, `played`, or `retry`) along with `delivered_at` and `read_at` timestamps (`verification_scope: "receipt_tracked"`). Note: recipients with read-receipts disabled in WhatsApp privacy settings will stay at `delivered`. If connected to an older gateway without receipt persistence, `verify` transparently falls back to `verification_scope: "gateway_store_only"`.
+
+To verify a specific Message ID:
 ```bash
 python3 skills/whatsmeow/scripts/wa_tool.py verify \
   --id "3EB0508138023C95B93EEC" \

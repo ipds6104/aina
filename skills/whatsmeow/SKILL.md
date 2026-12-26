@@ -42,10 +42,13 @@ python3 skills/whatsmeow/scripts/wa_tool.py send-text --to "0896-9403-0497" --te
 # 2. Fetch recent messages from a chat (limit 30)
 python3 skills/whatsmeow/scripts/wa_tool.py recent --jid "<CHAT_JID>" --limit 30
 
-# 3. Verify message recorded as sent in gateway store (NOT recipient double-tick/read receipt)
+# 3. Check whether phone numbers are registered/active on WhatsApp (IsOnWhatsApp)
+python3 skills/whatsmeow/scripts/wa_tool.py check-number --phone "0896-9403-0497,0812-3456-7890"
+
+# 4. Verify message send / delivery / read status (`sent` | `delivered` | `read` | `played`)
 python3 skills/whatsmeow/scripts/wa_tool.py verify --id "<MESSAGE_ID>" --jid "<CHAT_JID>"
 
-# 4. Inspect gateway uptime and daily anti-ban quota
+# 5. Inspect gateway uptime and daily anti-ban quota
 python3 skills/whatsmeow/scripts/wa_tool.py stats
 ```
 

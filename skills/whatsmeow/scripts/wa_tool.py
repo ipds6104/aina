@@ -431,36 +431,120 @@ def cmd_send_text(args):
     )
     output_result(res, allow_error)
 
+def extract_recipient_phone(item):
+    item_dict = item if isinstance(item, dict) else {"phone": str(item)}
+    return str(
+        item_dict.get("phone")
+        or item_dict.get("nohp")
+        or item_dict.get("no_hp")
+        or item_dict.get("jid")
+        or item_dict.get("recipient")
+        or item_dict.get("to")
+        or item_dict.get("nomor")
+        or ""
+    ).strip()
+
+
+def load_recipients_list(recipients_input):
+    raw_input = recipients_input.strip()
+    if os.path.isfile(raw_input):
+        if raw_input.endswith(".csv"):
+            with open(raw_input, "r", encoding="utf-8") as f:
+                return list(csv.DictReader(f))
+        with open(raw_input, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    elif raw_input.startswith("[") or raw_input.startswith("{"):
+        data = json.loads(raw_input)
+    else:
+        data = [r.strip() for r in raw_input.split(",") if r.strip()]
+    if isinstance(data, dict) and "recipients" in data:
+        return data["recipients"]
+    return data
+
+
+def check_numbers_via_gateway(phones):
+    return make_request("POST", "/api/v1/user/check", {"phones": phones})
+
+
+def cmd_check_number(args):
+    """Check whether one or more phone numbers are registered/active on WhatsApp via IsOnWhatsApp."""
+    phones = []
+    if getattr(args, "phone", None):
+        for p in str(args.phone).split(","):
+            if p.strip():
+                phones.append(p.strip())
+    if getattr(args, "recipients", None):
+        raw_list = load_recipients_list(args.recipients)
+        if not isinstance(raw_list, list):
+            output_result({"success": False, "error": True, "message": "Invalid recipients list format."}, getattr(args, "allow_error", False))
+            return
+        for item in raw_list:
+            p = extract_recipient_phone(item)
+            if p:
+                phones.append(p)
+    if not phones:
+        output_result({"success": False, "error": True, "message": "Provide --phone or --recipients."}, getattr(args, "allow_error", False))
+        return
+
+    raw = check_numbers_via_gateway(phones)
+    if raw.get("error"):
+        output_result(raw, getattr(args, "allow_error", False))
+        return
+
+    data = raw.get("data") if isinstance(raw.get("data"), dict) else raw
+    out = {
+        "success": True,
+        "error": False,
+        "total": data.get("total", len(data.get("results", []))),
+        "active_count": data.get("active_count", 0),
+        "inactive_count": data.get("inactive_count", 0),
+        "results": data.get("results", []),
+    }
+    output_result(out, getattr(args, "allow_error", False))
+
+
 def cmd_broadcast(args):
     """
     Send messages to multiple recipients with humanized jitter, per-contact retries,
-    anti-ban protections, and complete verification reporting.
+    anti-ban protections, optional pre-flight IsOnWhatsApp check, and complete verification reporting.
     """
-    recipients_input = args.recipients.strip()
-    raw_recipients = []
-
-    # Parse recipients from JSON file, inline JSON, or CSV
-    if os.path.isfile(recipients_input):
-        if recipients_input.endswith(".csv"):
-            with open(recipients_input, "r", encoding="utf-8") as f:
-                reader = csv.DictReader(f)
-                raw_recipients = list(reader)
-        else:
-            with open(recipients_input, "r", encoding="utf-8") as f:
-                raw_recipients = json.load(f)
-    elif recipients_input.startswith("[") or recipients_input.startswith("{"):
-        raw_recipients = json.loads(recipients_input)
-    else:
-        # Comma-separated list of phones
-        raw_recipients = [r.strip() for r in recipients_input.split(",") if r.strip()]
-
-    if isinstance(raw_recipients, dict) and "recipients" in raw_recipients:
-        raw_recipients = raw_recipients["recipients"]
+    raw_recipients = load_recipients_list(args.recipients)
 
     if not isinstance(raw_recipients, list) or not raw_recipients:
         err_res = {"success": False, "error": True, "message": "Recipient list is empty or invalid format."}
         output_result(err_res, getattr(args, "allow_partial", False))
         return
+
+    # Optional pre-flight check via /api/v1/user/check to skip inactive numbers
+    skipped_inactive = []
+    if getattr(args, "check_active", False):
+        phones = [extract_recipient_phone(item) for item in raw_recipients]
+        check_res = check_numbers_via_gateway([p for p in phones if p])
+        if not check_res.get("error"):
+            payload = check_res.get("data") if isinstance(check_res.get("data"), dict) else check_res
+            results_list = payload.get("results") or []
+            active_by_query = {str(r.get("query", "")).strip(): bool(r.get("is_on_whatsapp")) for r in results_list}
+            filtered = []
+            for item in raw_recipients:
+                p = extract_recipient_phone(item)
+                if p and p in active_by_query and not active_by_query[p]:
+                    item_dict = item if isinstance(item, dict) else {"phone": p}
+                    skipped_inactive.append({
+                        "name": item_dict.get("name") or item_dict.get("nama") or p,
+                        "recipient": normalize_jid(p),
+                        "status": "skipped_inactive",
+                        "message_id": None,
+                        "error": "Number is not registered on WhatsApp (IsOnWhatsApp=false)",
+                    })
+                else:
+                    filtered.append(item)
+            raw_recipients = filtered
+            if skipped_inactive:
+                sys.stderr.write(f"[wa_tool:broadcast] Pre-flight check skipped {len(skipped_inactive)} inactive number(s).\n")
+                sys.stderr.flush()
+        else:
+            sys.stderr.write(f"[wa_tool:broadcast] Warning: pre-flight check-number unavailable ({check_res.get('message')}); continuing without filter.\n")
+            sys.stderr.flush()
 
     # Parse template
     template_str = args.template
@@ -580,10 +664,11 @@ def cmd_broadcast(args):
 
     summary = {
         "success": (failed_count == 0),
-        "total": total,
+        "total": total + len(skipped_inactive),
         "sent_count": sent_count,
         "failed_count": failed_count,
-        "recipients": results
+        "skipped_inactive_count": len(skipped_inactive),
+        "recipients": results + skipped_inactive
     }
 
     if getattr(args, "out", None):
@@ -600,11 +685,37 @@ def cmd_broadcast(args):
 
 def cmd_verify(args):
     """
-    Verify whether a message ID has been recorded and confirmed in gateway store.
+    Verify message send, delivery, and read receipt status via /api/v1/messages/{id}/status,
+    falling back gracefully to the gateway recent-messages store if running an older gateway build.
     """
     msg_id = args.id.strip()
     chat_jid = normalize_jid(args.jid) if getattr(args, "jid", None) else ""
     allow_error = getattr(args, "allow_error", False)
+
+    status_res = make_request("GET", f"/api/v1/messages/{urllib.parse.quote(msg_id)}/status")
+    if not status_res.get("error"):
+        st = status_res.get("data") if isinstance(status_res.get("data"), dict) else status_res
+        out = {
+            "success": True,
+            "error": False,
+            "verified": True,
+            "found": True,
+            "verification_scope": "receipt_tracked",
+            "message_id": st.get("message_id", msg_id),
+            "chat_jid": st.get("chat_jid") or chat_jid,
+            "is_from_me": st.get("is_from_me"),
+            "timestamp": st.get("timestamp"),
+            "delivery_status": st.get("delivery_status", "sent"),
+            "delivered_at": st.get("delivered_at"),
+            "read_at": st.get("read_at"),
+        }
+        output_result(out, allow_error=False)
+        return
+
+    if status_res.get("status_code") not in (404, 405):
+        # Real connectivity/auth error
+        output_result(status_res, allow_error=allow_error)
+        return
 
     endpoint = f"/api/v1/chats/{urllib.parse.quote(chat_jid)}/messages?limit=100" if chat_jid else "/api/v1/messages/recent?limit=100"
     raw = make_request("GET", endpoint)
@@ -617,18 +728,21 @@ def cmd_verify(args):
             break
 
     if matched:
+        has_receipt = bool(matched.get("delivery_status"))
         out = {
             "success": True,
             "error": False,
             "verified": True,
             "found": True,
-            "verification_scope": "gateway_store_only",
-            "note": "Confirms the gateway recorded the outgoing message; does not verify recipient delivery (double tick) or read receipts.",
+            "verification_scope": "receipt_tracked" if has_receipt else "gateway_store_only",
             "message_id": msg_id,
             "chat_jid": matched.get("chat_jid") or matched.get("chat") or chat_jid,
             "sender_jid": matched.get("sender_jid") or matched.get("sender"),
             "timestamp": matched.get("timestamp"),
             "is_from_me": matched.get("is_from_me"),
+            "delivery_status": matched.get("delivery_status") or "sent",
+            "delivered_at": matched.get("delivered_at"),
+            "read_at": matched.get("read_at"),
             "text": matched.get("text")
         }
         output_result(out, allow_error=False)
@@ -639,7 +753,7 @@ def cmd_verify(args):
             "verified": False,
             "found": False,
             "message_id": msg_id,
-            "message": f"Message ID {msg_id} was not found in gateway recent messages store."
+            "message": f"Message ID {msg_id} was not found in gateway store."
         }
         output_result(out, allow_error=allow_error)
 
@@ -1064,12 +1178,19 @@ def main():
     p_broadcast.add_argument("--delay-max", type=float, default=6.0, help="Maximum humanized jitter delay between recipients (default: 6.0s)")
     p_broadcast.add_argument("--batch-size", type=int, default=0, help="Optional recipients per batch before cooldown pause (0 = disabled)")
     p_broadcast.add_argument("--batch-pause", type=float, default=0.0, help="Optional cooldown pause in seconds between batches (default: 0.0)")
+    p_broadcast.add_argument("--check-active", action="store_true", help="Pre-flight check via IsOnWhatsApp and skip unregistered numbers")
     p_broadcast.add_argument("--retry", type=int, default=3, help="Max retry attempts per recipient (default: 3)")
     p_broadcast.add_argument("--retry-delay", type=float, default=3.0, help="Base retry delay in seconds (default: 3.0)")
     p_broadcast.add_argument("--dry-run", action="store_true", help="Validate and preview rendered messages without sending")
     p_broadcast.add_argument("--out", help="Optional filepath to save JSON broadcast execution summary")
     p_broadcast.add_argument("--allow-partial", action="store_true", help="Exit with 0 even if some recipients failed")
     p_broadcast.set_defaults(func=cmd_broadcast)
+
+    # check-number
+    p_check = subparsers.add_parser("check-number", help="Check whether phone numbers are registered/active on WhatsApp (IsOnWhatsApp)", parents=[common_parser])
+    p_check.add_argument("--phone", help="Single phone number or comma-separated list of phone numbers")
+    p_check.add_argument("--recipients", help="JSON/CSV file or inline JSON list of recipients")
+    p_check.set_defaults(func=cmd_check_number)
 
     # verify
     p_verify = subparsers.add_parser("verify", help="Verify whether a message ID exists and is recorded in gateway store", parents=[common_parser])
