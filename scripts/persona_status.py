@@ -22,7 +22,7 @@ from pathlib import Path
 from datetime import datetime, timezone, timedelta
 
 # Sisipkan direktori skrip ke sys.path agar modul persona dapat diimpor langsung
-_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+_SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 _BASE_ROOT = os.path.abspath(os.path.join(_SCRIPT_DIR, ".."))
@@ -42,8 +42,11 @@ from persona import (
 # Default Timezone: WIB (UTC+7)
 WIB = timezone(timedelta(hours=7))
 
-BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-JOURNAL_FILE = os.path.join(BASE_DIR, "data", "status_journal.jsonl")
+BASE_DIR = _BASE_ROOT
+JOURNAL_FILE = os.environ.get(
+    "STATUS_JOURNAL_PATH",
+    os.path.join(BASE_DIR, "data", "status_journal.jsonl"),
+)
 CHARACTER_FILE = os.path.join(BASE_DIR, "config", "character.md")
 ASSETS_DIR = os.path.join(BASE_DIR, "assets")
 DATA_ASSETS_DIR = os.path.join(BASE_DIR, "data", "assets")
@@ -174,6 +177,43 @@ def should_post_now(today_entries, slot, force=False):
 
     return False, "Kondisi tidak terpenuhi"
 
+# Kata-kata motif yang sering mengunci variasi status jika tidak diberi cooldown semantik
+_SEMANTIC_MOTIF_PATTERNS = {
+    "chai kwe": ("chaikwe", "chai kwe", "chai_kwe", "choipan", "choi pan"),
+    "es lidah buaya": ("lidah buaya", "lidah_buaya"),
+    "kopi saring": ("kopi saring", "kopi_saring", "kohie"),
+    "taman akcaya": ("akcaya",),
+    "bubur pedas": ("bubur pedas", "bubur_pedas"),
+    "pisang srikaya": ("pisang goreng", "srikaya", "roti kaya", "roti_kaya"),
+    "waterfront kapuas": ("waterfront", "tepian kapuas", "tepian_kapuas"),
+    "taman digulis": ("digulis",),
+    "tau suan": ("tau suan", "tau_suan"),
+    "mie tiaw": ("mie tiaw", "mie_tiaw", "kwetiau"),
+    "matcha": ("matcha",),
+    "kafe everyone": ("everyone cafe", "everyone_cafe", "kafe_buku_everyone"),
+}
+
+
+def detect_repeated_motifs(recent_entries, window=8, min_count=2):
+    """Mendeteksi motif kuliner/lokasi berulang meski nama slug theme berbeda-beda."""
+    counts = {}
+    for entry in recent_entries[-window:]:
+        blob = " ".join([
+            str(entry.get("theme", "")),
+            str(entry.get("caption", "")),
+            str(entry.get("novelty_twist", "")),
+            str(entry.get("boredom_reflection", "")),
+        ]).lower()
+        for label, patterns in _SEMANTIC_MOTIF_PATTERNS.items():
+            if any(p in blob for p in patterns):
+                counts[label] = counts.get(label, 0) + 1
+    repeated = [
+        (label, cnt) for label, cnt in counts.items() if cnt >= min_count
+    ]
+    repeated.sort(key=lambda x: x[1], reverse=True)
+    return repeated
+
+
 def detect_boredom_state(recent_entries, weekend, dt=None):
     if dt is None:
         dt = get_current_wib_time()
@@ -182,6 +222,9 @@ def detect_boredom_state(recent_entries, weekend, dt=None):
     theme_counts = {t: recent_themes.count(t) for t in set(recent_themes)}
     max_theme_rep = max(theme_counts.values()) if theme_counts else 0
     unique_themes = len(set(recent_themes))
+
+    repeated_motifs = detect_repeated_motifs(recent_entries, window=8, min_count=2)
+    cooldown_motifs = [label for label, _ in repeated_motifs]
 
     boredom_score = 0
     reasons = []
@@ -194,13 +237,23 @@ def detect_boredom_state(recent_entries, weekend, dt=None):
         boredom_score += 35
         reasons.append(f"Variasi tema rendah ({unique_themes} tema unik dari {len(recent_themes)} status)")
 
+    if repeated_motifs:
+        top_desc = ", ".join(f"{label} ({cnt}x)" for label, cnt in repeated_motifs[:4])
+        boredom_score += min(45, 20 * len(repeated_motifs))
+        reasons.append(f"Motif kuliner/lokasi berulang (8 status terakhir): {top_desc}")
+
     # Evaluasi kebosanan busana via WardrobeManager
     w_boredom = WardrobeManager.detect_outfit_boredom(recent_entries, dt)
     if w_boredom["is_bored"]:
         boredom_score += w_boredom["boredom_score"]
         reasons.extend(w_boredom["reasons"])
 
-    boredom_triggered = boredom_score >= 40 or (len(recent_themes) >= 3 and max_theme_rep >= 2) or w_boredom["is_bored"]
+    boredom_triggered = (
+        boredom_score >= 40
+        or (len(recent_themes) >= 3 and max_theme_rep >= 2)
+        or bool(repeated_motifs)
+        or w_boredom["is_bored"]
+    )
 
     if weekend:
         suggested_queries = [
@@ -208,7 +261,8 @@ def detect_boredom_state(recent_entries, weekend, dt=None):
             "spot wisata alam bukit jamur bengkayang kalimantan barat",
             "pantai pasir panjang singkawang matahari terbenam",
             "toko buku tua perpustakaan kafe tanaman hijau",
-            "spot piknik tepi danau hutan pinus tenang"
+            "spot piknik tepi danau hutan pinus tenang",
+            "kuliner khas kalimantan barat selain chai kwe terbaru",
         ]
     else:
         suggested_queries = [
@@ -216,7 +270,8 @@ def detect_boredom_state(recent_entries, weekend, dt=None):
             "tanaman hias sukulen meja kerja minimalis indoor",
             "playlist musik lofi ambient fokus coding malam",
             "setup meja kerja ergonomis minimalis hangat kayu",
-            "kafe lokal bernuansa perpustakaan buku tenang"
+            "kafe lokal bernuansa perpustakaan buku tenang",
+            "hidden gem coffee shop dan dessert pontianak terbaru 2026",
         ]
 
     return {
@@ -225,6 +280,8 @@ def detect_boredom_state(recent_entries, weekend, dt=None):
         "reasons": reasons,
         "recent_themes": recent_themes,
         "recent_outfits": w_boredom["recent_outfits"],
+        "cooldown_motifs": cooldown_motifs,
+        "repeated_motifs": repeated_motifs,
         "wardrobe_boredom": w_boredom,
         "suggested_search_queries": suggested_queries,
         "selected_query": random.choice(suggested_queries)
@@ -913,6 +970,8 @@ def main():
         print(f"• Status Kebosanan : {b_icon} {b_label} (Skor: {boredom['boredom_score']}/100)")
         if boredom["reasons"]:
             print(f"• Pemicu Kebosanan : {', '.join(boredom['reasons'])}")
+        if boredom.get("cooldown_motifs"):
+            print(f"• COOLDOWN (JANGAN ULANGI): {', '.join(boredom['cooldown_motifs'])} — wajib pilih makanan/lokasi/minuman yang BERBEDA!")
         if boredom["is_triggered"]:
             print("• Panduan Riset    : Lakukan MAKSIMAL 1 pencarian internet terarah (search_web) untuk menyuntikkan ide baru!")
             print(f"• Query Disarankan : \"{boredom['selected_query']}\"")

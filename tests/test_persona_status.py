@@ -623,5 +623,95 @@ class TestAutonomousSceneSynthesizer(unittest.TestCase):
         self.assertNotIn("micrograd", discovered["scene"].lower())
 
 
+class TestActivityReflectionNovelty(unittest.TestCase):
+    """Regression tests for anti-repetition, cooldowns, and shell safety in reflect.py & persona_status.py."""
+
+    def test_semantic_motif_detection_catches_chaikwe_variants(self):
+        from scripts.persona_status import detect_boredom_state, detect_repeated_motifs
+
+        journal = [
+            {"theme": "minggu_siang_chaikwe_siam_es_lidah_buaya", "outfit": "outdoor_nature", "caption": "Siang santai"},
+            {"theme": "kamis_senja_taman_akcaya_chai_kwe_siam", "outfit": "smart_casual", "caption": "Sore gerimis"},
+            {"theme": "sabtu_siang_kopitiam_chai_kwe", "outfit": "wfh_cozy", "caption": "Makan siang"},
+        ]
+        repeated = dict(detect_repeated_motifs(journal, window=8, min_count=2))
+        self.assertIn("chai kwe", repeated)
+        self.assertEqual(repeated["chai kwe"], 3)
+
+        boredom = detect_boredom_state(journal, weekend=False)
+        self.assertTrue(boredom["is_triggered"])
+        self.assertIn("chai kwe", boredom["cooldown_motifs"])
+
+    def test_reflect_penalizes_chaikwe_akcaya_and_kopi_saring(self):
+        import random
+        import importlib.util
+
+        reflect_path = REPO_ROOT / "skills" / "activity-reflection" / "scripts" / "reflect.py"
+        spec = importlib.util.spec_from_file_location("reflect_mod", reflect_path)
+        reflect = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(reflect)
+
+        journal = [
+            {"theme": "minggu_siang_chaikwe_siam", "outfit": "outdoor_nature", "caption": "Chai Kwe Siam di Taman Akcaya"},
+            {"theme": "senin_malam_gerimis_akcaya_kopi_saring", "outfit": "wfh_cozy", "caption": "Kopi Saring Pontianak"},
+            {"theme": "rabu_malam_gerimis_akcaya_kopi_saring", "outfit": "wfh_cozy", "caption": "Kopi Saring di Taman Akcaya"},
+            {"theme": "kamis_senja_taman_akcaya_chai_kwe_siam", "outfit": "outdoor_nature", "caption": "Chai Kwe Siam lagi"},
+            {"theme": "sabtu_siang_kopitiam_chai_kwe", "outfit": "outdoor_nature", "caption": "Makan chai kwe siang ini"},
+        ]
+        weather = {"condition": "Gerimis Halus", "is_rainy": True, "temperature_c": 26.5}
+        interests = [{"title": "Skena Specialty Coffee Pontianak 2026"}]
+
+        rng = random.Random(42)
+        res = reflect.evaluate_daily_experience([], journal, weather, interests=interests, rng=rng)
+        recs = res["recommendations"]
+        self.assertNotEqual(recs["food"]["name"], "Chai Kwe Siam")
+        self.assertEqual(recs["food_siang"]["serve_temp"], "cold")
+        self.assertNotIn("chai kwe", recs["food_siang"]["name"].lower())
+        self.assertNotEqual(recs["destination"]["slug"], "taman_akcaya")
+        self.assertNotEqual(recs["drink_malam"]["name"], "Kopi Saring Pontianak")
+        self.assertIn("Chai Kwe Siam", res["novelty"]["avoid_terms"])
+        self.assertIn("Taman Akcaya & Sentra Kuliner", res["novelty"]["avoid_terms"])
+        self.assertEqual(recs["fresh_interest"]["title"], "Skena Specialty Coffee Pontianak 2026")
+
+    def test_reflect_adapt_suggestions_no_nameerror_and_no_backticks(self):
+        import shlex
+        import importlib.util
+
+        reflect_path = REPO_ROOT / "skills" / "activity-reflection" / "scripts" / "reflect.py"
+        spec = importlib.util.spec_from_file_location("reflect_mod_adapt", reflect_path)
+        reflect = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(reflect)
+
+        # Force low boredom_score (< 0.5) to verify `now_wib` NameError regression is gone
+        eval_res = {
+            "novelty": {"boredom_score": 0.2, "avoid_terms": ["Chai Kwe Siam"]},
+            "recommendations": {
+                "food": {"name": "Pengkang Peniti (Ketan Bakar Ebi)", "desc": "Ketan bakar isi ebi khas Kalbar."},
+                "food_pagi": {"name": "Roti Srikaya / Kaya Toast Warkop", "desc": "Roti panggang hangat."},
+                "food_siang": {"name": "Ce Hun Tiau", "desc": "Dessert dingin khas Pontianak."},
+                "drink_malam": {"name": "Teh Chamomile & Madu Hangat"},
+                "destination": {"name": "Sudut Kafe Buku & Roastery Lokal"},
+                "outfit": {"preset": "muslimah_chic"},
+                "fresh_interest": {"title": "Slow Travel Bukit Holbung 2026"},
+            },
+            "performance": {"failed_task_items": []},
+            "web_search_prompts": [{"query": "hidden gem cafe pontianak 2026"}],
+        }
+        weather = {"condition": "Cerah Berawan", "is_rainy": False, "temperature_c": 29.0}
+        suggestions = reflect.generate_adaptation_suggestions(eval_res, weather)
+        edit_cmds = [s["cmd"] for s in suggestions if s["action"] == "edit"]
+        self.assertGreaterEqual(len(edit_cmds), 4)
+        for cmd in edit_cmds:
+            self.assertNotIn("`", cmd)
+            self.assertNotIn("Chai Kwe Siam dingin", cmd)
+            argv = shlex.split(cmd)
+            self.assertEqual(argv[:3], ["aina", "activity", "edit"])
+        senja_cmd = next(s["cmd"] for s in suggestions if s["slug"] == "status_senja")
+        self.assertIn("muslimah_chic", senja_cmd)
+        malam_cmd = next(s["cmd"] for s in suggestions if s["slug"] == "status_malam")
+        self.assertNotIn("Kopi Saring Pontianak", malam_cmd)
+        self.assertIn("Teh Chamomile & Madu Hangat", malam_cmd)
+
+
 if __name__ == "__main__":
     unittest.main()

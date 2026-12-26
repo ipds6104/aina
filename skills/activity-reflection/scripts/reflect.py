@@ -14,6 +14,8 @@ import os
 import re
 import sys
 import json
+import shlex
+import random
 import shutil
 import sqlite3
 import argparse
@@ -34,8 +36,8 @@ EXECUTABLE_ADAPT_ACTIONS = {"edit", "discover_interest", "cli"}
 PONTIANAK_LAT = -0.0263
 PONTIANAK_LON = 109.3425
 
-# Resolusi path direktori kerja
-_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+# Resolusi path direktori kerja (realpath mencegah split-brain symlink)
+_SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 SKILL_DIR = os.path.abspath(os.path.join(_SCRIPT_DIR, ".."))
 PROJECT_ROOT = os.path.abspath(os.path.join(SKILL_DIR, "..", ".."))
 
@@ -57,50 +59,157 @@ DEFAULT_JOURNAL_PATH = os.environ.get(
     "STATUS_JOURNAL_PATH",
     os.path.join(PROJECT_ROOT, "data", "status_journal.jsonl") if os.path.isdir(os.path.join(PROJECT_ROOT, "data")) else "/app/data/status_journal.jsonl"
 )
+DEFAULT_INTEREST_JOURNAL_PATH = os.environ.get(
+    "INTEREST_JOURNAL_PATH",
+    os.path.join(PROJECT_ROOT, "data", "interest_journal.jsonl") if os.path.isdir(os.path.join(PROJECT_ROOT, "data")) else "/app/data/interest_journal.jsonl"
+)
 DEFAULT_ACTIVITIES_DIR = os.environ.get(
     "ACTIVITIES_DIR",
     os.path.join(PROJECT_ROOT, "data", "activities") if os.path.isdir(os.path.join(PROJECT_ROOT, "data")) else "/app/data/activities"
 )
 DEFAULT_BASELINE_FILE = os.path.join(PROJECT_ROOT, "config", "activities.default.json")
 
-# Ikon Kuliner Khas Pontianak untuk Rotasi Variasi
+# Ikon Kuliner Khas Pontianak & Sekitarnya untuk Rotasi Variasi (anti-lock + serve_temp)
 PONTIANAK_CULINARY_CATALOG = [
     {
         "name": "Es Lidah Buaya",
         "category": "beverage_cold",
+        "serve_temp": "cold",
         "best_for": ["siang", "panas", "terik"],
+        "keywords": ["lidah buaya", "lidah_buaya"],
         "desc": "Minuman segar es lidah buaya khas Pontianak dengan sirup manis dan selasih, pelepas dahaga di siang khatulistiwa."
+    },
+    {
+        "name": "Ce Hun Tiau",
+        "category": "beverage_cold",
+        "serve_temp": "cold",
+        "best_for": ["siang", "sore", "panas", "terik"],
+        "keywords": ["ce hun tiau", "ce_hun_tiau"],
+        "desc": "Dessert dingin khas Pontianak berisi tepung sagu kenyal, kacang merah, ketan hitam, santan gurih, dan gula merah."
+    },
+    {
+        "name": "Es Krim Angi (Es Krim Petrus)",
+        "category": "dessert",
+        "serve_temp": "cold",
+        "best_for": ["siang", "sore", "panas", "terik"],
+        "keywords": ["es krim angi", "es krim petrus", "es_krim_angi"],
+        "desc": "Es krim legendaris Pontianak aneka rasa klasik dengan topping kacang merah, cincau, dan roti tawar."
+    },
+    {
+        "name": "Es Jeruk Pontianak & Madu",
+        "category": "beverage_cold",
+        "serve_temp": "cold",
+        "best_for": ["siang", "panas", "terik"],
+        "keywords": ["es jeruk", "jeruk pontianak"],
+        "desc": "Perasan jeruk siam Pontianak segar dengan es batu dan sedikit madu alami untuk menyegarkan siang hari."
     },
     {
         "name": "Chai Kwe Siam",
         "category": "snack",
+        "serve_temp": "warm",
         "best_for": ["siang", "sore", "gerimis", "santai"],
+        "keywords": ["chaikwe", "chai kwe", "chai_kwe", "choipan", "choi pan"],
         "desc": "Chai Kwe kukus/goreng isi bengkuang, kucai, dan talas dengan taburan bawang putih goreng renyah dan sambal pedas manis."
     },
     {
         "name": "Bubur Pedas Pontianak/Sambas",
         "category": "meal_warm",
-        "best_for": ["sore", "malam", "hujan", "dingin"],
+        "serve_temp": "warm",
+        "best_for": ["pagi", "sore", "malam", "hujan", "dingin"],
+        "keywords": ["bubur pedas", "bubur_pedas"],
         "desc": "Bubur gurih kaya rempah dan sayuran daun kesum, pakis, taburan kacang tanah goreng dan teri renyah yang menghangatkan suasana."
     },
     {
         "name": "Pisang Goreng Selai Srikaya",
         "category": "snack",
-        "best_for": ["sore", "pagi", "kopi"],
+        "serve_temp": "warm",
+        "best_for": ["pagi", "sore", "kopi", "gerimis"],
+        "keywords": ["pisang goreng", "pisang srikaya", "pisang_srikaya"],
         "desc": "Pisang goreng kipas renyah berbalur selai srikaya legit khas warung kopi Pontianak."
+    },
+    {
+        "name": "Roti Srikaya / Kaya Toast Warkop",
+        "category": "snack",
+        "serve_temp": "warm",
+        "best_for": ["pagi", "sore", "kopi", "hujan"],
+        "keywords": ["roti srikaya", "roti kaya", "roti_kaya", "kaya toast"],
+        "desc": "Roti panggang hangat beroles mentega dan selai srikaya pandan khas pagi di warkop Pontianak."
+    },
+    {
+        "name": "Lek Tau Suan Hangat",
+        "category": "dessert",
+        "serve_temp": "warm",
+        "best_for": ["sore", "malam", "hujan", "gerimis", "dingin"],
+        "keywords": ["tau suan", "tau_suan"],
+        "desc": "Dessert hangat kacang hijau kupas berkuah kental pandan dengan taburan cakwe goreng renyah."
+    },
+    {
+        "name": "Pengkang Peniti (Ketan Bakar Ebi)",
+        "category": "snack",
+        "serve_temp": "warm",
+        "best_for": ["sore", "santai", "gerimis"],
+        "keywords": ["pengkang"],
+        "desc": "Ketan bakar isi ebi khas Kalimantan Barat yang dibungkus daun pisang dengan aroma smoky dan sambal kepah."
     },
     {
         "name": "Kopi Saring Panas (Kopi Kohie)",
         "category": "beverage_warm",
+        "serve_temp": "warm",
         "best_for": ["pagi", "sore", "malam", "hujan"],
+        "keywords": ["kopi saring", "kopi_saring", "kohie"],
         "desc": "Kopi saring pekat aroma khas warung kopi Jalan Gajah Mada / Reformasi Pontianak."
     },
     {
         "name": "Mie Tiaw Apollo / Pattimura",
         "category": "meal_warm",
-        "best_for": ["malam", "makan_malam"],
+        "serve_temp": "warm",
+        "best_for": ["siang", "sore", "malam", "makan_malam", "hujan"],
+        "keywords": ["mie tiaw", "mie_tiaw", "kwetiau"],
         "desc": "Kwetiau goreng sapi atau siram Pontianak beraroma wok-hei yang sedap dan mengenyangkan."
-    }
+    },
+    {
+        "name": "Sotong Pangkong & Sambal Kacang",
+        "category": "snack",
+        "serve_temp": "warm",
+        "best_for": ["malam", "sore", "santai"],
+        "keywords": ["sotong pangkong", "sotong_pangkong"],
+        "desc": "Cumi kering bakar yang dipipihkan khas Pontianak dengan cocolan sambal kacang dan asam pedas."
+    },
+    {
+        "name": "Bubur Ikan Ahian Hangat",
+        "category": "meal_warm",
+        "serve_temp": "warm",
+        "best_for": ["pagi", "malam", "hujan", "dingin"],
+        "keywords": ["bubur ikan", "bubur_ikan"],
+        "desc": "Bubur ikan kuah jahe hangat beraroma lembut yang menenangkan saat udara sejuk atau gerimis."
+    },
+    {
+        "name": "Bakmi Kepiting Pontianak",
+        "category": "meal_warm",
+        "serve_temp": "warm",
+        "best_for": ["pagi", "siang", "santai"],
+        "keywords": ["bakmi kepiting", "bakmi_kepiting"],
+        "desc": "Mie lembut khas Pontianak dengan suwiran daging kepiting segar, pangsit rebus, dan kuah kaldu gurih."
+    },
+    {
+        "name": "Es Matcha Oat / Manual Brew V60",
+        "category": "beverage_cold",
+        "serve_temp": "cold",
+        "best_for": ["pagi", "siang", "sore", "santai"],
+        "keywords": ["matcha", "v60", "manual brew", "cold brew"],
+        "desc": "Seduhan matcha oat dingin atau manual brew V60 single-origin segar teman kerja santai di kafe lokal."
+    },
+]
+
+# Minuman hangat malam untuk rotasi (tidak lagi mengunci Kopi Saring setiap malam)
+NIGHT_DRINK_CATALOG = [
+    {"name": "Teh Chamomile & Madu Hangat", "keywords": ["chamomile"]},
+    {"name": "Wedang Jahe Madu & Serai", "keywords": ["jahe madu", "teh jahe", "wedang jahe"]},
+    {"name": "Cokelat Panas Kayu Manis", "keywords": ["cokelat panas", "coklat panas", "hot chocolate"]},
+    {"name": "Teh Serai Pandan Hangat", "keywords": ["serai pandan", "teh serai"]},
+    {"name": "Susu Oat & Vanila Hangat", "keywords": ["susu oat", "oat milk"]},
+    {"name": "Kopi Saring Pontianak", "keywords": ["kopi saring", "kopi_saring", "kohie"]},
+    {"name": "Teh Oolong / Melati Hangat", "keywords": ["oolong", "teh melati"]},
 ]
 
 # Destinasi Jalan-jalan & Refreshing Khas Pontianak
@@ -109,32 +218,84 @@ PONTIANAK_DESTINATIONS = [
         "slug": "waterfront_kapuas",
         "name": "Waterfront Tepian Sungai Kapuas",
         "vibes": ["senja", "sore", "malam", "angin_sepoi", "outdoor"],
+        "keywords": ["waterfront", "tepian kapuas", "tepian_kapuas"],
         "desc": "Menikmati semilir angin tepi Sungai Kapuas saat senja, kapal wisata berlalu-lalang, dan lampu kota mulai gemerlap."
     },
     {
         "slug": "taman_digulis",
         "name": "Taman Digulis Untan (Tugu Digulis)",
         "vibes": ["pagi", "sore", "olahraga", "teduh", "outdoor"],
+        "keywords": ["digulis"],
         "desc": "Jalan santai di bawah rindangnya pepohonan taman kota Untan, suasana segar menyegarkan pikiran."
     },
     {
         "slug": "taman_akcaya",
         "name": "Taman Akcaya & Sentra Kuliner",
-        "vibes": ["sore", "senja", "santai", "jajanan"],
+        "vibes": ["sore", "senja", "santai", "jajanan", "outdoor"],
+        "keywords": ["akcaya"],
         "desc": "Duduk santai di bangku taman sore hari sambil menikmati aneka kudapan ringan."
+    },
+    {
+        "slug": "taman_alun_kapuas",
+        "name": "Taman Alun-Alun Kapuas",
+        "vibes": ["pagi", "sore", "senja", "outdoor"],
+        "keywords": ["alun-alun", "alun_alun"],
+        "desc": "Ruang terbuka hijau tepi sungai dengan angin sepoi dan pemandangan lalu-lalang perahu."
+    },
+    {
+        "slug": "arboretum_sylva",
+        "name": "Hutan Kota Arboretum Sylva Untan",
+        "vibes": ["pagi", "sore", "teduh", "outdoor"],
+        "keywords": ["arboretum", "sylva"],
+        "desc": "Menghirup udara sejuk di bawah kanopi hutan kota kecil yang rindang dan tenang."
     },
     {
         "slug": "warkop_gajah_mada",
         "name": "Kawasan Warung Kopi Jalan Gajah Mada",
-        "vibes": ["pagi", "malam", "kerja_santai", "sosial"],
-        "desc": "Menyeruput kopi saring di sudut warkop yang hidup dan penuh interaksi khas Pontianak."
+        "vibes": ["pagi", "malam", "kerja_santai", "sosial", "indoor"],
+        "keywords": ["gajah mada", "warkop"],
+        "desc": "Menyeruput kopi atau teh di sudut warkop yang hidup dan penuh interaksi khas Pontianak."
+    },
+    {
+        "slug": "kafe_buku_roastery",
+        "name": "Sudut Kafe Buku & Roastery Lokal",
+        "vibes": ["pagi", "siang", "sore", "malam", "tenang", "indoor"],
+        "keywords": ["roastery", "kafe buku", "hidden gem"],
+        "desc": "Pojok nyaman kafe artisan bernuansa kayu hangat, cocok untuk membaca dan ganti suasana kerja saat gerimis."
+    },
+    {
+        "slug": "perpustakaan_daerah",
+        "name": "Ruang Baca Perpustakaan Kota",
+        "vibes": ["pagi", "siang", "sore", "tenang", "indoor"],
+        "keywords": ["perpustakaan", "ruang baca"],
+        "desc": "Menikmati ketenangan di antara deretan rak buku dan jendela kaca besar saat di luar panas atau hujan."
     },
     {
         "slug": "teras_stargazing",
         "name": "Teras Rumah Menatap Langit Malam",
-        "vibes": ["malam", "tenang", "stargaze", "hening"],
-        "desc": "Duduk di teras rumah memandang langit khatulistiwa malam hari dengan secangkir teh chamomile hangat."
-    }
+        "vibes": ["malam", "tenang", "stargaze", "hening", "indoor"],
+        "keywords": ["teras rumah", "balkon", "stargazing"],
+        "desc": "Duduk di teras rumah memandang langit khatulistiwa malam hari dengan minuman hangat."
+    },
+    {
+        "slug": "sudut_kerja_jendela",
+        "name": "Sudut Kerja Dekat Jendela Rumah",
+        "vibes": ["pagi", "siang", "sore", "malam", "tenang", "indoor"],
+        "keywords": ["meja kerja", "jendela rumah", "jendela kamar"],
+        "desc": "Suasana WFH tenang di balik jendela kamar ditemani aroma minuman hangat dan musik instrumental lembut."
+    },
+]
+
+# Katalog busana untuk rotasi dinamis (mengurangi dominasi wfh_cozy & outdoor_nature)
+OUTFIT_POOL = [
+    ("wfh_cozy", "oversized knit sweater lembut nyaman untuk cuaca sejuk atau bersantai di rumah."),
+    ("smart_casual", "kemeja katun rapi dan knit vest yang fleksibel untuk kerja maupun kafe."),
+    ("outdoor_nature", "blus katun pastel dan celana linen longgar yang sejuk berangin."),
+    ("night_stargaze", "hoodie fleece navy hangat yang nyaman untuk udara malam tenang."),
+    ("muslimah_chic", "pashmina soft silver-lavender flowy dan outer beige dengan bros bulan sabit perak di sisi kiri hijab."),
+    ("muslimah_cozy", "hijab jersey krem nyaman dengan cardigan rajut lavender dan bros celestial perak."),
+    ("muslimah_syari", "khimar dusty-lavender anggun dan abaya earth-tone sejuk dengan bros bulan sabit perak."),
+    ("celestial_sig", "gaun navy-blue bernuansa rasi bintang lembut untuk suasana malam spesial."),
 ]
 
 
@@ -477,15 +638,85 @@ def harvest_chat_audits(db_path: str = DEFAULT_DB_PATH, limit: int = 10) -> List
         conn.close()
 
 
+def _entry_blob(entry: Dict[str, Any]) -> str:
+    return " ".join([
+        str(entry.get("theme", "")),
+        str(entry.get("caption", "")),
+        str(entry.get("novelty_twist", "")),
+        str(entry.get("boredom_reflection", "")),
+        str(entry.get("outfit", "")),
+    ]).lower()
+
+
+def _keyword_recency_penalty(
+    journal: List[Dict[str, Any]],
+    keywords: List[str],
+    window: int = 12,
+) -> Tuple[int, int]:
+    """Mengembalikan (penalti_skor, jumlah_kemunculan) untuk motif dalam N entri terakhir."""
+    if not journal or not keywords:
+        return 0, 0
+    recent = journal[-window:]
+    hits = 0
+    penalty = 0
+    total = len(recent)
+    for idx, entry in enumerate(recent):
+        blob = _entry_blob(entry)
+        if any(kw.lower() in blob for kw in keywords):
+            hits += 1
+            # Entri makin baru mendapat penalti makin besar
+            age = total - 1 - idx
+            penalty += 10 if age < 3 else 6
+    return penalty, hits
+
+
+def _pick_weighted_best(
+    scored_items: List[Tuple[int, Dict[str, Any]]],
+    rng: Optional[random.Random] = None,
+) -> Dict[str, Any]:
+    """Memilih secara acak di antara kandidat skor tertinggi (menghilangkan bias urutan indeks)."""
+    chooser = rng or random
+    scored_items.sort(key=lambda x: x[0], reverse=True)
+    best_score = scored_items[0][0]
+    top_pool = [item for sc, item in scored_items if sc == best_score]
+    return chooser.choice(top_pool)
+
+
+def harvest_recent_interests(
+    interest_journal_path: str = DEFAULT_INTEREST_JOURNAL_PATH,
+    limit: int = 10,
+) -> List[Dict[str, Any]]:
+    """Membaca riwayat penemuan minat dari interest_journal.jsonl."""
+    if not os.path.isfile(interest_journal_path):
+        return []
+    entries = []
+    try:
+        with open(interest_journal_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entries.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+        return entries[-limit:]
+    except Exception:
+        return []
+
+
 def evaluate_daily_experience(
     runs: List[Dict[str, Any]],
     journal: List[Dict[str, Any]],
     weather: Dict[str, Any],
     compositional_health: Optional[Dict[str, Any]] = None,
+    interests: Optional[List[Dict[str, Any]]] = None,
+    rng: Optional[random.Random] = None,
 ) -> Dict[str, Any]:
     """
     Mengevaluasi keseimbangan aktivitas, tingkat kebosanan (boredom score),
-    serta merumuskan rekomendasi penyesuaian (kuliner, destinasi, busana, instruksi).
+    serta merumuskan rekomendasi rotasi anti-duplikat (kuliner siang/senja,
+    minuman malam, destinasi, busana, dan topik minat baru).
     """
     now_wib = get_wib_now()
 
@@ -495,32 +726,47 @@ def evaluate_daily_experience(
     failed_runs = sum(1 for r in runs if r["status"] != "success")
     failed_task_items = [r for r in runs if r["status"] != "success"]
 
-    # 2. Analisis Kejenuhan Tema & Busana dari Jurnal
+    # 2. Analisis Kejenuhan Tema, Motif & Busana dari Jurnal
     recent_themes = [j.get("theme", "") for j in journal[-5:]]
     recent_outfits = [j.get("outfit", "") for j in journal[-5:]]
 
-    # Hitung frekuensi pengulangan
-    theme_counts = {}
+    theme_counts: Dict[str, int] = {}
     for t in recent_themes:
         if t:
             theme_counts[t] = theme_counts.get(t, 0) + 1
 
-    outfit_counts = {}
+    outfit_counts: Dict[str, int] = {}
     for o in recent_outfits:
         if o:
             outfit_counts[o] = outfit_counts.get(o, 0) + 1
 
+    # Deteksi motif berulang (kuliner/destinasi/minuman) lintas variasi slug
+    repeated_avoid_terms: List[str] = []
+    motif_penalties_summary: Dict[str, int] = {}
+    for item in PONTIANAK_CULINARY_CATALOG:
+        _, hits = _keyword_recency_penalty(journal, item.get("keywords", []), window=12)
+        if hits >= 2:
+            repeated_avoid_terms.append(item["name"])
+            motif_penalties_summary[item["name"]] = hits
+    for dest in PONTIANAK_DESTINATIONS:
+        _, hits = _keyword_recency_penalty(journal, dest.get("keywords", []), window=12)
+        if hits >= 2:
+            repeated_avoid_terms.append(dest["name"])
+            motif_penalties_summary[dest["name"]] = hits
+
     # Skor kebosanan (0.0 = segar, 1.0 = sangat jenuh)
     max_theme_rep = max(theme_counts.values()) if theme_counts else 1
     max_outfit_rep = max(outfit_counts.values()) if outfit_counts else 1
-    boredom_score = min(1.0, (max_theme_rep * 0.25) + (max_outfit_rep * 0.25))
+    motif_boredom = min(0.4, 0.15 * len(repeated_avoid_terms))
+    boredom_score = min(1.0, (max_theme_rep * 0.25) + (max_outfit_rep * 0.25) + motif_boredom)
 
-    # 3. Pemilihan Rekomendasi Kuliner Pontianak
+    # 3. Pemilihan Rekomendasi Kuliner Terpisah per Slot dengan Cooldown Anti-Repeat
     is_rain = weather.get("is_rainy", False)
     temp = weather.get("temperature_c", 28.0)
     hour = now_wib.hour
 
-    suitable_culinary = []
+    # 3a. Kuliner Sore/Senja (atau rekomendasi utama sesuai cuaca saat ini)
+    senja_scored: List[Tuple[int, Dict[str, Any]]] = []
     for item in PONTIANAK_CULINARY_CATALOG:
         score = 0
         if is_rain and any(v in item["best_for"] for v in ["hujan", "dingin", "gerimis"]):
@@ -535,48 +781,97 @@ def evaluate_daily_experience(
             score += 2
         elif hour >= 19 and "malam" in item["best_for"]:
             score += 2
+        pen, _ = _keyword_recency_penalty(journal, item.get("keywords", []), window=12)
+        score -= pen
+        senja_scored.append((score, item))
+    recommended_food = _pick_weighted_best(senja_scored, rng=rng)
 
-        suitable_culinary.append((score, item))
+    # 3b. Minuman/Hidangan Siang (hanya serve_temp == 'cold' agar TIDAK pernah muncul "Chai Kwe Siam dingin")
+    siang_candidates = [
+        item for item in PONTIANAK_CULINARY_CATALOG
+        if item.get("serve_temp") == "cold"
+    ] or PONTIANAK_CULINARY_CATALOG
+    siang_scored: List[Tuple[int, Dict[str, Any]]] = []
+    for item in siang_candidates:
+        score = 2 if ("siang" in item["best_for"] or "panas" in item["best_for"]) else 0
+        if item["name"] == recommended_food["name"]:
+            score -= 5
+        pen, _ = _keyword_recency_penalty(journal, item.get("keywords", []), window=12)
+        score -= pen
+        siang_scored.append((score, item))
+    recommended_food_siang = _pick_weighted_best(siang_scored, rng=rng)
 
-    suitable_culinary.sort(key=lambda x: x[0], reverse=True)
-    recommended_food = suitable_culinary[0][1] if suitable_culinary else PONTIANAK_CULINARY_CATALOG[0]
+    # 3c. Sarapan/Fokus Pagi
+    pagi_candidates = [
+        item for item in PONTIANAK_CULINARY_CATALOG
+        if "pagi" in item.get("best_for", [])
+    ] or PONTIANAK_CULINARY_CATALOG
+    pagi_scored: List[Tuple[int, Dict[str, Any]]] = []
+    for item in pagi_candidates:
+        score = 2
+        if item["name"] in {recommended_food["name"], recommended_food_siang["name"]}:
+            score -= 5
+        pen, _ = _keyword_recency_penalty(journal, item.get("keywords", []), window=12)
+        score -= pen
+        pagi_scored.append((score, item))
+    recommended_food_pagi = _pick_weighted_best(pagi_scored, rng=rng)
 
-    # 4. Pemilihan Rekomendasi Destinasi Jalan-jalan
-    suitable_dest = []
+    # 3d. Minuman Malam Hangat (rotasi penuh, tidak hardcode Kopi Saring)
+    malam_scored: List[Tuple[int, Dict[str, Any]]] = []
+    for drink in NIGHT_DRINK_CATALOG:
+        pen, _ = _keyword_recency_penalty(journal, drink.get("keywords", []), window=12)
+        malam_scored.append((-pen, drink))
+    recommended_drink_malam = _pick_weighted_best(malam_scored, rng=rng)
+
+    # 4. Pemilihan Rekomendasi Destinasi Jalan-jalan dengan Cooldown Anti-Repeat
+    suitable_dest: List[Tuple[int, Dict[str, Any]]] = []
     for dest in PONTIANAK_DESTINATIONS:
         score = 0
         if is_rain:
-            # Jika hujan, preferensi indoor / teras / warkop tertutup
             if "outdoor" in dest["vibes"]:
                 score -= 2
-            if "warkop" in dest["slug"] or "teras" in dest["slug"]:
+            if "indoor" in dest["vibes"]:
                 score += 3
         else:
             if "outdoor" in dest["vibes"]:
                 score += 2
         if 16 <= hour <= 18 and "senja" in dest["vibes"]:
-            score += 3
+            score += 2
         elif hour >= 19 and "malam" in dest["vibes"]:
-            score += 3
-
+            score += 2
+        pen, _ = _keyword_recency_penalty(journal, dest.get("keywords", []), window=12)
+        score -= pen
         suitable_dest.append((score, dest))
+    recommended_destination = _pick_weighted_best(suitable_dest, rng=rng)
 
-    suitable_dest.sort(key=lambda x: x[0], reverse=True)
-    recommended_destination = suitable_dest[0][1] if suitable_dest else PONTIANAK_DESTINATIONS[0]
+    # 5. Rekomendasi Busana Berdasarkan Cuaca & Cooldown Riwayat 5 Status Terakhir
+    outfit_scored: List[Tuple[int, Dict[str, Any]]] = []
+    for preset, reason in OUTFIT_POOL:
+        score = 0
+        if is_rain and preset in {"wfh_cozy", "muslimah_cozy", "smart_casual"}:
+            score += 3
+        elif not is_rain and ("waterfront" in recommended_destination["slug"] or "taman" in recommended_destination["slug"] or "arboretum" in recommended_destination["slug"]):
+            if preset in {"outdoor_nature", "muslimah_chic", "smart_casual"}:
+                score += 3
+        elif hour >= 20 and preset in {"night_stargaze", "celestial_sig", "muslimah_cozy"}:
+            score += 3
+        elif preset in {"smart_casual", "muslimah_chic", "muslimah_syari"}:
+            score += 2
+        # Penalti kuat bila mendominasi 5 status terakhir
+        rep_recent = outfit_counts.get(preset, 0)
+        score -= rep_recent * 4
+        if recent_outfits and recent_outfits[-1] == preset:
+            score -= 6
+        outfit_scored.append((score, {"preset": preset, "reason": reason}))
+    chosen_outfit = _pick_weighted_best(outfit_scored, rng=rng)
+    recommended_outfit = chosen_outfit["preset"]
+    outfit_reason = chosen_outfit["reason"]
 
-    # 5. Rekomendasi Busana Berdasarkan Cuaca & Destinasi
-    if is_rain:
-        recommended_outfit = "wfh_cozy"
-        outfit_reason = "Suhu lebih sejuk karena hujan/gerimis; oversized knit sweater lavender/krem memberikan rasa nyaman dan hangat."
-    elif "waterfront" in recommended_destination["slug"] or "taman" in recommended_destination["slug"]:
-        recommended_outfit = "outdoor_nature"
-        outfit_reason = "Aktivitas luar ruangan santai; blus katun pastel dan celana linen longgar sejuk berangin."
-    elif hour >= 20:
-        recommended_outfit = "night_stargaze"
-        outfit_reason = "Suasana malam tenang; fleece hoodie navy tebal yang nyaman untuk bersantai."
-    else:
-        recommended_outfit = "smart_casual"
-        outfit_reason = "Busana kasual kemeja katun rapi dan knit vest yang fleksibel untuk kerja maupun kafe."
+    # Ambil 1 topik segar dari interest_journal agar ikut menginspirasi [Konteks Harian]
+    fresh_interest = None
+    if interests:
+        chooser = rng or random
+        fresh_interest = chooser.choice(interests[-5:])
 
     # 6. Formulasi Kebutuhan Riset Web Terarah (Gated Novelty Web Search)
     web_search_prompts = []
@@ -635,15 +930,21 @@ def evaluate_daily_experience(
             "boredom_score": round(boredom_score, 2),
             "recent_themes": recent_themes,
             "recent_outfits": recent_outfits,
-            "is_stagnant": boredom_score >= 0.7
+            "avoid_terms": repeated_avoid_terms,
+            "repeated_motif_counts": motif_penalties_summary,
+            "is_stagnant": boredom_score >= 0.7 or bool(repeated_avoid_terms),
         },
         "recommendations": {
             "food": recommended_food,
+            "food_pagi": recommended_food_pagi,
+            "food_siang": recommended_food_siang,
+            "drink_malam": recommended_drink_malam,
             "destination": recommended_destination,
             "outfit": {
                 "preset": recommended_outfit,
                 "reason": outfit_reason
-            }
+            },
+            "fresh_interest": fresh_interest,
         },
         "compositional_health": compositional_health or {"metacog": None, "kb_probe": None},
         "web_search_prompts": web_search_prompts
@@ -654,64 +955,92 @@ def generate_adaptation_suggestions(
     eval_result: Dict[str, Any],
     weather: Dict[str, Any]
 ) -> List[Dict[str, str]]:
-    """Menyusun saran modifikasi perintah CLI `aina activity edit` konkret."""
+    """Menyusun saran modifikasi perintah CLI `aina activity edit` konkret & aman dari shell substitution."""
+    now_wib = get_wib_now()
     recs = eval_result["recommendations"]
-    food = recs["food"]
+    food_senja = recs["food"]
+    food_siang = recs.get("food_siang") or food_senja
+    food_pagi = recs.get("food_pagi") or food_senja
+    drink_malam = recs.get("drink_malam") or {"name": "Teh Chamomile & Madu Hangat"}
     dest = recs["destination"]
     outfit = recs["outfit"]
+    fresh_interest = recs.get("fresh_interest")
+    avoid_terms = eval_result.get("novelty", {}).get("avoid_terms") or []
+    avoid_clause = (
+        f" Hindari mengulang: {', '.join(avoid_terms[:4])}."
+        if avoid_terms
+        else ""
+    )
+    interest_clause = (
+        f" Boleh selipkan inspirasi segar: {fresh_interest.get('title')}."
+        if fresh_interest and fresh_interest.get("title")
+        else ""
+    )
+
     weather_cond = weather["condition"]
-    is_rain = weather["is_rainy"]
     temp = weather["temperature_c"]
 
     suggestions = []
 
-    # 1. Modifikasi Status Senja / Sore (prefix [Konteks Harian] agar idempotent saat replace)
+    # 1. Modifikasi Status Pagi (rotasi minuman/kuliner pagi + minat segar + anti-repeat)
+    pagi_note = (
+        f"[Konteks Harian] Inspirasi pagi: {food_pagi['name']} ({food_pagi['desc']}) "
+        f"dengan suasana santai sebelum mulai aktivitas.{interest_clause}{avoid_clause} "
+        f"Cek cuaca aktual saat eksekusi."
+    )
+    suggestions.append({
+        "slug": "status_pagi",
+        "action": "edit",
+        "cmd": f"aina activity edit status_pagi --append {json.dumps(pagi_note, ensure_ascii=False)} --file",
+        "description": f"Semai inspirasi pagi baru ({food_pagi['name']}) dan cooldown anti-repeat ke status pagi."
+    })
+
+    # 2. Modifikasi Status Senja / Sore (TANPA backtick agar tidak terpotong shell substitution!)
     senja_note = (
-        f"[Konteks Harian] Kondisi cuaca Pontianak sore ini: {weather_cond} ({temp}°C). "
-        f"Jika santai sore, nikmati {food['name']} ({food['desc']}) atau mampir ke {dest['name']}. "
-        f"Gunakan busana `{outfit['preset']}` agar serasi dengan suasana."
+        f"[Konteks Harian] Cuaca Pontianak sore terakhir terpantau: {weather_cond} ({temp}°C). "
+        f"Ide sore: {food_senja['name']} ({food_senja['desc']}) atau mampir ke {dest['name']}. "
+        f"Rekomendasi busana: {outfit['preset']}.{avoid_clause}"
     )
     suggestions.append({
         "slug": "status_senja",
         "action": "edit",
-        "cmd": f'aina activity edit status_senja --append "{senja_note}" --file',
-        "description": f"Sematkan nuansa sore Pontianak ({food['name']} & {dest['name']}) ke status senja hari ini."
+        "cmd": f"aina activity edit status_senja --append {json.dumps(senja_note, ensure_ascii=False)} --file",
+        "description": f"Sematkan nuansa sore Pontianak ({food_senja['name']} & {dest['name']}) ke status senja hari ini."
     })
 
-    # 2. Modifikasi Status Siang jika Terik
-    if temp >= 30.0 or not is_rain:
-        siang_note = (
-            f"[Konteks Harian] Cuaca Pontianak siang ini terik ({temp}°C). Jangan lupa rehat sejenak dan hidrasi dengan {food['name']} dingin. "
-            f"Tetap sejuk dan semangat selesaikan tugas kawan-kawan."
-        )
-        suggestions.append({
-            "slug": "status_siang",
-            "action": "edit",
-            "cmd": f'aina activity edit status_siang --append "{siang_note}" --file',
-            "description": f"Tambahkan pengingat cuaca panas khatulistiwa dan kesegaran {food['name']} pada status siang."
-        })
+    # 3. Modifikasi Status Siang (khusus minuman/dessert dingin + tanpa klaim suhu sore sebagai siang)
+    siang_note = (
+        f"[Konteks Harian] Ide jeda siang segar: {food_siang['name']} ({food_siang['desc']}). "
+        f"Cek cuaca aktual Pontianak saat jam 12:15 WIB agar suasana tetap relevan.{avoid_clause}"
+    )
+    suggestions.append({
+        "slug": "status_siang",
+        "action": "edit",
+        "cmd": f"aina activity edit status_siang --append {json.dumps(siang_note, ensure_ascii=False)} --file",
+        "description": f"Tambahkan variasi penyegar siang ({food_siang['name']}) tanpa menempelkan snack panas/suhu kemarin."
+    })
 
-    # 3. Modifikasi Status Malam untuk Stargaze / Warkop
+    # 4. Modifikasi Status Malam (minuman hangat ter-rotasi, tidak lagi hardcode Kopi Saring)
     malam_note = (
-        f"[Konteks Harian] Suasana malam khatulistiwa: {weather_cond}. Refleksi tenang di {dest['name']} "
-        f"sambil mengenakan {outfit['preset']} ditemani aroma sedap Kopi Saring Pontianak."
+        f"[Konteks Harian] Refleksi malam khatulistiwa di {dest['name']} "
+        f"sambil mengenakan {outfit['preset']} ditemani {drink_malam['name']}.{interest_clause}{avoid_clause}"
     )
     suggestions.append({
         "slug": "status_malam",
         "action": "edit",
-        "cmd": f'aina activity edit status_malam --append "{malam_note}" --file',
-        "description": f"Tambahkan ketenangan malam hari di {dest['name']} ke status malam."
+        "cmd": f"aina activity edit status_malam --append {json.dumps(malam_note, ensure_ascii=False)} --file",
+        "description": f"Tambahkan suasana malam di {dest['name']} dengan {drink_malam['name']}."
     })
 
-    # 4. Injeksi Kebaruan (Novelty Discovery) jika jenuh atau memasuki akhir pekan
+    # 5. Injeksi Kebaruan (Novelty Discovery) jika jenuh atau memasuki akhir pekan
     novelty_info = eval_result.get("novelty", {})
-    if novelty_info.get("boredom_score", 0.0) >= 0.5 or now_wib.weekday() in [4, 5, 6]:
+    if novelty_info.get("boredom_score", 0.0) >= 0.5 or avoid_terms or now_wib.weekday() in [4, 5, 6]:
         prompts = eval_result.get("web_search_prompts", [])
         top_query = prompts[-1]["query"] if prompts else "tren teknologi AI inovasi gaya hidup 2026"
         suggestions.append({
             "slug": "novelty_discovery",
             "action": "discover_interest",
-            "cmd": 'python3 scripts/persona_status.py discover --today --recency today',
+            "cmd": "python3 scripts/persona_status.py discover --today --recency today",
             "description": f"Picu eksplorasi minat baru (Novelty Curiosity Engine) untuk memperkaya wawasan dan variasi status Aina (rekomendasi query: {top_query})."
         })
 
@@ -780,10 +1109,12 @@ def generate_adaptation_suggestions(
 def _collect_evaluation(args: argparse.Namespace) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """Helper tunggal mengumpulkan evaluasi harian beserta sinyal komposisional (tanpa duplikasi)."""
     runs = harvest_daily_runs(args.db, limit=args.limit)
-    journal = harvest_recent_status_journal(args.journal, limit=args.limit)
+    journal_limit = max(args.limit, 15)
+    journal = harvest_recent_status_journal(args.journal, limit=journal_limit)
+    interests = harvest_recent_interests(getattr(args, "interest_journal", DEFAULT_INTEREST_JOURNAL_PATH), limit=10)
     weather = fetch_pontianak_weather()
     comp = harvest_compositional_health(args.db)
-    res = evaluate_daily_experience(runs, journal, weather, compositional_health=comp)
+    res = evaluate_daily_experience(runs, journal, weather, compositional_health=comp, interests=interests)
     return res, weather
 
 
@@ -929,14 +1260,24 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
     print(f"   • Status Kejenuhan  : {'⚠️ PERLU VARIASI BARU' if nov['is_stagnant'] else '✅ Variasi Masih Terjaga'}")
     print(f"   • Tema Terakhir     : {', '.join(nov['recent_themes']) if nov['recent_themes'] else '-'}")
     print(f"   • Busana Terakhir   : {', '.join(nov['recent_outfits']) if nov['recent_outfits'] else '-'}")
+    if nov.get("avoid_terms"):
+        print(f"   • Cooldown (Hindari): {', '.join(nov['avoid_terms'])}")
     print("-" * 68)
     print("💡 Rekomendasi Adaptasi Harmonis:")
-    print(f"   🍲 Kuliner Pontianak: {recs['food']['name']}")
+    if recs.get("food_pagi"):
+        print(f"   🌅 Pagi             : {recs['food_pagi']['name']}")
+    if recs.get("food_siang"):
+        print(f"   ☀️ Siang (Segar)    : {recs['food_siang']['name']}")
+    print(f"   🍲 Sore / Senja     : {recs['food']['name']}")
     print(f"      \"{recs['food']['desc']}\"")
+    if recs.get("drink_malam"):
+        print(f"   🌙 Minuman Malam    : {recs['drink_malam']['name']}")
     print(f"   🚶 Destinasi Santai : {recs['destination']['name']}")
     print(f"      \"{recs['destination']['desc']}\"")
     print(f"   👗 Pilihan Busana   : `{recs['outfit']['preset']}`")
     print(f"      Alasan: {recs['outfit']['reason']}")
+    if recs.get("fresh_interest"):
+        print(f"   ✨ Inspirasi Segar  : {recs['fresh_interest'].get('title', '-')}")
     _print_compositional_health_lines(res.get("compositional_health"))
     print("=" * 68)
 
@@ -998,7 +1339,8 @@ def cmd_adapt(args: argparse.Namespace) -> None:
         print(f"\n[Menjalankan]: {cmd}")
         if args.apply:
             try:
-                ret = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+                argv = shlex.split(cmd)
+                ret = subprocess.run(argv, shell=False, capture_output=True, text=True)
                 if ret.returncode == 0:
                     print(f"✅ Sukses: {ret.stdout.strip()}")
                 else:
@@ -1058,7 +1400,8 @@ def main():
     parent_parser = argparse.ArgumentParser(add_help=False)
     parent_parser.add_argument("--db", default=DEFAULT_DB_PATH, help="Path ke database SQLite aina.db")
     parent_parser.add_argument("--journal", default=DEFAULT_JOURNAL_PATH, help="Path ke status_journal.jsonl")
-    parent_parser.add_argument("--limit", type=int, default=10, help="Jumlah baris riwayat yang dibaca")
+    parent_parser.add_argument("--interest-journal", default=DEFAULT_INTEREST_JOURNAL_PATH, help="Path ke interest_journal.jsonl")
+    parent_parser.add_argument("--limit", type=int, default=12, help="Jumlah baris riwayat yang dibaca")
     parent_parser.add_argument("--json", action="store_true", help="Output dalam format JSON murni")
 
     parser = argparse.ArgumentParser(

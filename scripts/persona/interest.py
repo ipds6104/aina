@@ -24,9 +24,12 @@ from typing import Dict, Any, List, Optional, Tuple
 
 WIB = timezone(timedelta(hours=7))
 
-# Persistent interest journal path
-_BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-INTEREST_JOURNAL_FILE = os.path.join(_BASE_DIR, "data", "interest_journal.jsonl")
+# Persistent interest journal path (realpath prevents symlink split-brain into workspaces/*/data)
+_BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", ".."))
+INTEREST_JOURNAL_FILE = os.environ.get(
+    "INTEREST_JOURNAL_PATH",
+    os.path.join(_BASE_DIR, "data", "interest_journal.jsonl"),
+)
 
 # Supported interest categories
 INTEREST_CATEGORIES = {
