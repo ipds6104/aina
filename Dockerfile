@@ -34,8 +34,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN set -eu; \
     ARCH="$(dpkg --print-architecture)"; \
     case "$ARCH" in \
-        amd64) RUST_TARGET="x86_64-unknown-linux-musl"; YQ_BIN="yq_linux_amd64" ;; \
-        arm64) RUST_TARGET="aarch64-unknown-linux-musl"; YQ_BIN="yq_linux_arm64" ;; \
+        amd64) RUST_TARGET="x86_64-unknown-linux-musl"; GNU_TARGET="x86_64-unknown-linux-gnu"; YQ_BIN="yq_linux_amd64" ;; \
+        arm64) RUST_TARGET="aarch64-unknown-linux-musl"; GNU_TARGET="aarch64-unknown-linux-gnu"; YQ_BIN="yq_linux_arm64" ;; \
         *) echo "Unsupported arch: $ARCH" >&2; exit 1 ;; \
     esac; \
     TMPD="$(mktemp -d)"; \
@@ -47,10 +47,11 @@ RUN set -eu; \
     install -m 0755 "$TMPD/sd-v1.1.0-${RUST_TARGET}/sd" /usr/local/bin/sd; \
     curl -fsSL "https://github.com/mikefarah/yq/releases/download/v4.55.1/${YQ_BIN}" -o /usr/local/bin/yq; \
     chmod 0755 /usr/local/bin/yq; \
-    curl -fsSL "https://github.com/ast-grep/ast-grep/releases/download/0.51.4/app-${RUST_TARGET}.zip" -o "$TMPD/ast-grep.zip"; \
+    curl -fsSL "https://github.com/ast-grep/ast-grep/releases/download/0.51.4/app-${GNU_TARGET}.zip" -o "$TMPD/ast-grep.zip"; \
     python3 -m zipfile -e "$TMPD/ast-grep.zip" "$TMPD/ast-grep"; \
     install -m 0755 "$TMPD/ast-grep/ast-grep" /usr/local/bin/ast-grep; \
-    rm -rf "$TMPD"
+    rm -rf "$TMPD"; \
+    for t in rg fd eza bat dust sd yq jq ast-grep; do "$t" --version >/dev/null; done
 
 # Install global ignore rules, ripgrep config, and safe grep/find shims (prevent hangs across redeploys)
 COPY docker/cli/aina.ignore /etc/aina.ignore
