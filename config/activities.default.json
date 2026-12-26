@@ -7,7 +7,7 @@
     "target_jid": "status@broadcast",
     "schedule_type": "daily",
     "schedule_expr": "07:00",
-    "payload": "Eksekusi engine status harian Aina slot pagi: periksa kuota via scripts/persona_status.py, jika diizinkan generate gambar Makoto Shinkai dengan avatar acuan assets/character_sheet.png dan publikasikan ke Status WhatsApp Story.",
+    "payload": "Eksekusi engine status harian Aina slot pagi: (1) Jalankan 'python3 scripts/persona_status.py check --slot pagi' dan 'python3 scripts/persona_status.py inspire --slot pagi'; jika SKIP akhiri dengan [NO_SEND]. (2) Jika diizinkan posting, wajib lakukan 1x search_web terarah (cuaca aktual Pontianak / event lokal / ide kopi, sarapan, teknologi, buku, atau destinasi terbaru 2026) atau manfaatkan inspirasi riset segar dari inspire agar selalu ada novelty dan hindari seluruh item di daftar COOLDOWN. (3) Generate gambar Makoto Shinkai dengan avatar acuan assets/character_sheet.png (variasikan busana sesuai saran outfit yang jarang dipakai), lalu publikasikan ke Status WhatsApp Story.",
     "is_active": true
   },
   {
@@ -29,7 +29,7 @@
     "target_jid": "status@broadcast",
     "schedule_type": "daily",
     "schedule_expr": "12:15",
-    "payload": "Eksekusi engine status harian Aina slot siang: periksa kuota via scripts/persona_status.py, jika diizinkan generate gambar Makoto Shinkai dengan avatar acuan assets/character_sheet.png dan publikasikan ke Status WhatsApp Story.",
+    "payload": "Eksekusi engine status harian Aina slot siang: (1) Jalankan 'python3 scripts/persona_status.py check --slot siang' dan 'python3 scripts/persona_status.py inspire --slot siang'; jika SKIP akhiri dengan [NO_SEND]. (2) Jika diizinkan posting, wajib lakukan 1x search_web terarah (cuaca aktual Pontianak siang ini / spot kafe, kuliner segar, buku, atau topik teknologi 2026) atau manfaatkan inspirasi riset segar dari inspire agar selalu ada novelty dan hindari seluruh item di daftar COOLDOWN. (3) Generate gambar Makoto Shinkai dengan avatar acuan assets/character_sheet.png (variasikan busana sesuai saran outfit yang jarang dipakai), lalu publikasikan ke Status WhatsApp Story.",
     "is_active": true
   },
   {
@@ -40,7 +40,7 @@
     "target_jid": "status@broadcast",
     "schedule_type": "daily",
     "schedule_expr": "17:30",
-    "payload": "Eksekusi engine status harian Aina slot senja: periksa kuota via scripts/persona_status.py, jika diizinkan generate gambar Makoto Shinkai dengan avatar acuan assets/character_sheet.png dan publikasikan ke Status WhatsApp Story.",
+    "payload": "Eksekusi engine status harian Aina slot senja: (1) Jalankan 'python3 scripts/persona_status.py check --slot sore' dan 'python3 scripts/persona_status.py inspire --slot sore'; jika SKIP akhiri dengan [NO_SEND]. (2) Jika diizinkan posting, wajib lakukan 1x search_web terarah (cuaca/sunset Pontianak sore ini / spot santai, kuliner sore, atau agenda lokal 2026) atau manfaatkan inspirasi riset segar dari inspire agar selalu ada novelty dan hindari seluruh item di daftar COOLDOWN. (3) Generate gambar Makoto Shinkai dengan avatar acuan assets/character_sheet.png (variasikan busana sesuai saran outfit yang jarang dipakai), lalu publikasikan ke Status WhatsApp Story.",
     "is_active": true
   },
   {
@@ -62,7 +62,7 @@
     "target_jid": "status@broadcast",
     "schedule_type": "daily",
     "schedule_expr": "21:00",
-    "payload": "Eksekusi engine status harian Aina slot malam: periksa kuota via scripts/persona_status.py, jika diizinkan generate gambar Makoto Shinkai dengan avatar acuan assets/character_sheet.png dan publikasikan ke Status WhatsApp Story.",
+    "payload": "Eksekusi engine status harian Aina slot malam: (1) Jalankan 'python3 scripts/persona_status.py check --slot malam' dan 'python3 scripts/persona_status.py inspire --slot malam'; jika SKIP akhiri dengan [NO_SEND]. (2) Jika diizinkan posting, wajib lakukan 1x search_web terarah (fenomena langit malam / rekomendasi buku, musik lo-fi, teh malam, atau wawasan AI 2026) atau manfaatkan inspirasi riset segar dari inspire agar selalu ada novelty dan hindari seluruh item di daftar COOLDOWN. (3) Generate gambar Makoto Shinkai dengan avatar acuan assets/character_sheet.png (variasikan busana sesuai saran outfit yang jarang dipakai), lalu publikasikan ke Status WhatsApp Story.",
     "is_active": true
   },
   {

@@ -214,6 +214,51 @@ def detect_repeated_motifs(recent_entries, window=8, min_count=2):
     return repeated
 
 
+def get_underused_outfits(recent_entries, window=20):
+    """Mengembalikan preset busana yang paling jarang dipakai dalam N status terakhir."""
+    recent = recent_entries[-window:] if recent_entries else []
+    counts = {k: 0 for k in WARDROBE_PRESETS.keys()}
+    for entry in recent:
+        outfit = entry.get("outfit")
+        if outfit in counts:
+            counts[outfit] += 1
+    ranked = sorted(counts.items(), key=lambda x: x[1])
+    return [k for k, cnt in ranked if cnt <= 1] or [ranked[0][0]]
+
+
+def get_fresh_interest_hints(recent_entries, limit=3):
+    """Mengambil topik riset web segar (`dyn_*` lebih diprioritaskan) dari interest_journal.jsonl yang belum dipakai."""
+    try:
+        interests = InterestDiscoveryEngine.load_interest_journal()
+    except Exception:
+        return []
+    if not interests:
+        return []
+    recent_blob = " ".join(
+        f"{e.get('theme', '')} {e.get('caption', '')} {e.get('novelty_twist', '')}"
+        for e in recent_entries[-10:]
+    ).lower()
+
+    fresh_dyn = []
+    fresh_seed = []
+    seen_titles = set()
+    for item in reversed(interests[-25:]):
+        title = (item.get("title") or "").strip()
+        if not title or title.lower() in seen_titles:
+            continue
+        # Cek kasar apakah judul utama sudah muncul di status terbaru
+        words = [w for w in title.lower().split() if len(w) >= 5][:3]
+        if words and sum(1 for w in words if w in recent_blob) >= 2:
+            continue
+        seen_titles.add(title.lower())
+        if str(item.get("id", "")).startswith("dyn_"):
+            fresh_dyn.append(item)
+        else:
+            fresh_seed.append(item)
+
+    return (fresh_dyn + fresh_seed)[:limit]
+
+
 def detect_boredom_state(recent_entries, weekend, dt=None):
     if dt is None:
         dt = get_current_wib_time()
@@ -972,6 +1017,16 @@ def main():
             print(f"• Pemicu Kebosanan : {', '.join(boredom['reasons'])}")
         if boredom.get("cooldown_motifs"):
             print(f"• COOLDOWN (JANGAN ULANGI): {', '.join(boredom['cooldown_motifs'])} — wajib pilih makanan/lokasi/minuman yang BERBEDA!")
+        underused_outfits = get_underused_outfits(journal, window=20)
+        if underused_outfits:
+            print(f"• Busana Jarang Dipakai: {', '.join(underused_outfits[:4])} (utamakan salah satunya agar visual tidak monoton)")
+        fresh_hints = get_fresh_interest_hints(journal, limit=3)
+        if fresh_hints:
+            print("• Inspirasi Riset Web Segar (dari interest_journal.jsonl, siap langsung dipakai):")
+            for fh in fresh_hints:
+                tag = "WEB" if str(fh.get("id", "")).startswith("dyn_") else "SEED"
+                note = (fh.get("notes") or "")[:90]
+                print(f"  - [{tag}] {fh.get('title')} ({fh.get('date', '-')}) — {note}")
         if boredom["is_triggered"]:
             print("• Panduan Riset    : Lakukan MAKSIMAL 1 pencarian internet terarah (search_web) untuk menyuntikkan ide baru!")
             print(f"• Query Disarankan : \"{boredom['selected_query']}\"")

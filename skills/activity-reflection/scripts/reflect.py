@@ -867,11 +867,37 @@ def evaluate_daily_experience(
     recommended_outfit = chosen_outfit["preset"]
     outfit_reason = chosen_outfit["reason"]
 
-    # Ambil 1 topik segar dari interest_journal agar ikut menginspirasi [Konteks Harian]
+    # Ambil hingga 2 topik segar berbeda dari interest_journal (prioritaskan hasil search_web `dyn_*`)
     fresh_interest = None
+    fresh_interest_malam = None
     if interests:
         chooser = rng or random
-        fresh_interest = chooser.choice(interests[-5:])
+        recent_blob = " ".join(_entry_blob(e) for e in journal[-10:])
+        dyn_pool = []
+        seed_pool = []
+        seen_titles = set()
+        for item in reversed(interests[-25:]):
+            title = (item.get("title") or "").strip()
+            if not title or title.lower() in seen_titles:
+                continue
+            words = [w for w in title.lower().split() if len(w) >= 5][:3]
+            if words and sum(1 for w in words if w in recent_blob) >= 2:
+                continue
+            seen_titles.add(title.lower())
+            if str(item.get("id", "")).startswith("dyn_"):
+                dyn_pool.append(item)
+            else:
+                seed_pool.append(item)
+        pool = dyn_pool if dyn_pool else (seed_pool or list(interests[-5:]))
+        pool_copy = list(pool)
+        chooser.shuffle(pool_copy)
+        fresh_interest = pool_copy[0]
+        if len(pool_copy) > 1:
+            fresh_interest_malam = pool_copy[1]
+        elif seed_pool:
+            fresh_interest_malam = chooser.choice(seed_pool)
+        else:
+            fresh_interest_malam = fresh_interest
 
     # 6. Formulasi Kebutuhan Riset Web Terarah (Gated Novelty Web Search)
     web_search_prompts = []
@@ -945,6 +971,7 @@ def evaluate_daily_experience(
                 "reason": outfit_reason
             },
             "fresh_interest": fresh_interest,
+            "fresh_interest_malam": fresh_interest_malam,
         },
         "compositional_health": compositional_health or {"metacog": None, "kb_probe": None},
         "web_search_prompts": web_search_prompts
@@ -965,6 +992,7 @@ def generate_adaptation_suggestions(
     dest = recs["destination"]
     outfit = recs["outfit"]
     fresh_interest = recs.get("fresh_interest")
+    fresh_interest_malam = recs.get("fresh_interest_malam") or fresh_interest
     avoid_terms = eval_result.get("novelty", {}).get("avoid_terms") or []
     avoid_clause = (
         f" Hindari mengulang: {', '.join(avoid_terms[:4])}."
@@ -974,6 +1002,11 @@ def generate_adaptation_suggestions(
     interest_clause = (
         f" Boleh selipkan inspirasi segar: {fresh_interest.get('title')}."
         if fresh_interest and fresh_interest.get("title")
+        else ""
+    )
+    interest_clause_malam = (
+        f" Boleh selipkan inspirasi segar: {fresh_interest_malam.get('title')}."
+        if fresh_interest_malam and fresh_interest_malam.get("title")
         else ""
     )
 
@@ -1023,7 +1056,7 @@ def generate_adaptation_suggestions(
     # 4. Modifikasi Status Malam (minuman hangat ter-rotasi, tidak lagi hardcode Kopi Saring)
     malam_note = (
         f"[Konteks Harian] Refleksi malam khatulistiwa di {dest['name']} "
-        f"sambil mengenakan {outfit['preset']} ditemani {drink_malam['name']}.{interest_clause}{avoid_clause}"
+        f"sambil mengenakan {outfit['preset']} ditemani {drink_malam['name']}.{interest_clause_malam}{avoid_clause}"
     )
     suggestions.append({
         "slug": "status_malam",

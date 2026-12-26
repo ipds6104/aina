@@ -712,6 +712,43 @@ class TestActivityReflectionNovelty(unittest.TestCase):
         self.assertNotIn("Kopi Saring Pontianak", malam_cmd)
         self.assertIn("Teh Chamomile & Madu Hangat", malam_cmd)
 
+    def test_underused_outfits_and_distinct_dynamic_interests(self):
+        import random
+        import importlib.util
+        from scripts.persona_status import get_underused_outfits
+
+        journal = [
+            {"theme": "a", "outfit": "wfh_cozy", "caption": ""},
+            {"theme": "b", "outfit": "wfh_cozy", "caption": ""},
+            {"theme": "c", "outfit": "outdoor_nature", "caption": ""},
+            {"theme": "d", "outfit": "outdoor_nature", "caption": ""},
+            {"theme": "e", "outfit": "smart_casual", "caption": ""},
+            {"theme": "f", "outfit": "smart_casual", "caption": ""},
+        ]
+        underused = get_underused_outfits(journal, window=20)
+        self.assertNotIn("wfh_cozy", underused)
+        self.assertNotIn("outdoor_nature", underused)
+        self.assertNotIn("smart_casual", underused)
+        self.assertIn("night_stargaze", underused)
+        self.assertIn("muslimah_chic", underused)
+
+        reflect_path = REPO_ROOT / "skills" / "activity-reflection" / "scripts" / "reflect.py"
+        spec = importlib.util.spec_from_file_location("reflect_mod_dyn", reflect_path)
+        reflect = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(reflect)
+
+        interests = [
+            {"id": "seed_1", "title": "Seed Catalog Topic"},
+            {"id": "dyn_culinary_1", "title": "Hidden Gem Specialty Coffee Pontianak 2026"},
+            {"id": "dyn_travel_2", "title": "Slow Travel Bukit Holbung Danau Toba 2026"},
+        ]
+        weather = {"condition": "Cerah Berawan", "is_rainy": False, "temperature_c": 29.0}
+        res = reflect.evaluate_daily_experience([], journal, weather, interests=interests, rng=random.Random(7))
+        recs = res["recommendations"]
+        self.assertTrue(str(recs["fresh_interest"]["id"]).startswith("dyn_"))
+        self.assertTrue(str(recs["fresh_interest_malam"]["id"]).startswith("dyn_"))
+        self.assertNotEqual(recs["fresh_interest"]["id"], recs["fresh_interest_malam"]["id"])
+
 
 if __name__ == "__main__":
     unittest.main()
