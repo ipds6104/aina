@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""
+POSIX-safe smart grep shim for Aina containers.
+- Keeps pipes and single-file calls on raw GNU grep (/usr/bin/grep).
+- Routes recursive (-r/-R/--recursive) or directory-targeted searches to ripgrep (rg)
+  with global ignore rules (/etc/aina.ignore) and a hard timeout to prevent hangs.
+- Escape hatch: ALLOW_RAW_GREP=1 grep ...
+"""
+import os
+import shutil
+import subprocess
+import sys
+
+RAW_GREP = "/usr/bin/grep" if os.path.exists("/usr/bin/grep") else shutil.which("grep", path="/bin:/usr/bin")
+RG_BIN = shutil.which("rg", path="/usr/local/bin:/usr/bin:/bin")
+
+
+def exec_raw(args):
+    os.execv(RAW_GREP, [RAW_GREP] + args)
+
+
+def try_translate_to_rg(args):
+    """Return (should_use_rg, rg_args) or (False, None) if unsafe/non-recursive."""
+    rg_args = []
+    recursive = False
+    after_dd = False
+    pattern_seen = False
+    dir_target_seen = False
+    expect_value = None  # flag name expecting next arg as value
+
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if after_dd:
+            if not pattern_seen:
+                pattern_seen = True
+            elif os.path.isdir(tok):
+                dir_target_seen = True
+            rg_args.append(tok)
+            i += 1
+            continue
+
+        if expect_value is not None:
+            rg_args.append(tok)
+            if expect_value in ("-e", "--regexp"):
+                pattern_seen = True
+            expect_value = None
+            i += 1
+            continue
+
+        if tok == "--":
+            after_dd = True
+            rg_args.append(tok)
+            i += 1
+            continue
+
+        if tok.startswith("--"):
+            if tok == "--recursive" or tok == "--dereference-recursive":
+                recursive = True
+            elif tok.startswith("--exclude-dir="):
+                val = tok.split("=", 1)[1].strip("/")
+                if val:
+                    rg_args.extend(["--glob", f"!{val}/**"])
+            elif tok.startswith("--exclude="):
+                val = tok.split("=", 1)[1]
+                if val:
+                    rg_args.extend(["--glob", f"!{val}"])
+            elif tok.startswith("--include="):
+                val = tok.split("=", 1)[1]
+                if val:
+                    rg_args.extend(["--glob", val])
+            elif tok in ("--ignore-case", "--line-number", "--fixed-strings", "--word-regexp",
+                         "--line-regexp", "--invert-match", "--count", "--only-matching",
+                         "--files-with-matches", "--files-without-match", "--quiet",
+                         "--silent", "--no-messages", "--with-filename", "--no-filename",
+                         "--color=never"):
+                rg_args.append(tok)
+            elif tok in ("--extended-regexp", "--binary-files=without-match"):
+                pass  # rg defaults to extended regex & skips binaries
+            elif tok in ("--regexp", "--after-context", "--before-context", "--context", "--max-count"):
+                rg_args.append(tok)
+                expect_value = tok
+            else:
+                # Unknown GNU long flag -> fall back to raw grep for fidelity
+                return False, None
+            i += 1
+            continue
+
+        if tok.startswith("-") and tok != "-":
+            chars = tok[1:]
+            j = 0
+            while j < len(chars):
+                c = chars[j]
+                if c in ("r", "R"):
+                    recursive = True
+                elif c == "I" or c == "E":
+                    pass  # rg skips binary & uses extended regex by default
+                elif c in ("i", "n", "F", "w", "x", "v", "c", "o", "l", "L", "q", "s", "H"):
+                    rg_args.append(f"-{c}")
+                elif c == "h":
+                    rg_args.append("--no-filename")
+                elif c in ("e", "A", "B", "C", "m"):
+                    rest = chars[j + 1:]
+                    if rest:
+                        rg_args.extend([f"-{c}", rest])
+                        if c == "e":
+                            pattern_seen = True
+                    else:
+                        rg_args.append(f"-{c}")
+                        expect_value = f"-{c}"
+                    break
+                else:
+                    # Unknown short flag -> fall back safely
+                    return False, None
+                j += 1
+            i += 1
+            continue
+
+        # Positional argument
+        if not pattern_seen:
+            pattern_seen = True
+        elif os.path.isdir(tok):
+            dir_target_seen = True
+        rg_args.append(tok)
+        i += 1
+
+    if not (recursive or dir_target_seen):
+        return False, None
+    return True, rg_args
+
+
+def main():
+    args = sys.argv[1:]
+    if os.environ.get("ALLOW_RAW_GREP") == "1" or not RG_BIN or not RAW_GREP:
+        exec_raw(args)
+
+    use_rg, rg_args = try_translate_to_rg(args)
+    if not use_rg:
+        exec_raw(args)
+
+    timeout_secs = int(os.environ.get("GREP_TIMEOUT_SECS", "15"))
+    cmd = [RG_BIN, "--no-heading", "--color=never"] + rg_args
+    try:
+        proc = subprocess.run(cmd, timeout=timeout_secs, check=False)
+        sys.exit(proc.returncode)
+    except subprocess.TimeoutExpired:
+        sys.stderr.write(
+            f"[grep-shim] Search timed out after {timeout_secs}s (even with ripgrep). "
+            "Narrow the path or use `rg -g '*.ext' <pattern> <subdir>` / `fd`.\n"
+        )
+        sys.exit(124)
+
+
+if __name__ == "__main__":
+    main()

@@ -22,6 +22,12 @@
    - Jangan pernah menuliskan token autentikasi, API Key, atau password ke dalam skrip secara *hardcoded*. Wajib gunakan **Infisical Vault** (`secret_tool set` / `secret_tool run`) atau baca melalui *environment variables*.
 3. **Larangan Eksekusi Terminal Interaktif (Non-Interactive Headless Environment)**:
    - Container ini berjalan di lingkungan server tanpa TTY atau web browser GUI interaktif (*headless container*).
+   - **WAJIB Gunakan Modern CLI Cepat & Hemat Token (Anti-Hang)**:
+     - Cari isi teks/kode: **`rg`** (bukan `grep -r`; panggilan `grep -r` juga otomatis dialihkan ke `rg` + timeout 15s + `/etc/aina.ignore`, dan gunakan `ALLOW_RAW_GREP=1` hanya jika darurat).
+     - Cari file: **`fd`** (bukan `find`; `find /` tanpa `-maxdepth` otomatis ditolak).
+     - Lihat struktur folder: **`eza --tree --level=2 --git-ignore`** (bukan `ls -R` atau `tree` liar).
+     - Baca file bernomor baris: **`bat --plain --paging=never`**; cek ukuran disk: **`dust -d 2`** (bukan `du -sh *`).
+     - Parse JSON/YAML: **`jq`** / **`yq`**; ganti teks sederhana: **`sd`**; cari kode berbasis AST: **`ast-grep`**.
    - **DILARANG KERAS** mengeksekusi perintah terminal yang memblokir stdin atau membuka browser secara interaktif (seperti `gh auth login` tanpa `--with-token`, `gh auth login --web`, `passwd`, `apt` tanpa `-y`, dsb.). Perintah interaktif seperti ini akan **terkunci (*hang/blocked*) hingga timeout 300+ detik**.
    - Untuk login/otorisasi GitHub CLI (`gh`), gunakan salah satu dari dua metode non-blocking resmi:
      1. **OAuth Device Flow (Direkomendasikan & Sangat Mudah untuk User)**:

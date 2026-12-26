@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Safe find shim for Aina containers:
+# - Blocks unbounded `find /` without a small -maxdepth (prevents container hangs).
+# - Wraps all other find calls in a hard timeout (default 15s) with a hint to prefer `fd`.
+# - Escape hatch: ALLOW_RAW_FIND=1 find ...
+set -u
+
+RAW_FIND="/usr/bin/find"
+TIMEOUT_SECS="${FIND_TIMEOUT_SECS:-15}"
+
+if [ "${ALLOW_RAW_FIND:-0}" = "1" ] || [ ! -x "$RAW_FIND" ]; then
+    exec "$RAW_FIND" "$@"
+fi
+
+# Detect unbounded root scan (`find / ...` with no -maxdepth <= 3)
+has_root=0
+has_small_depth=0
+expect_depth=0
+for arg in "$@"; do
+    if [ "$expect_depth" -eq 1 ]; then
+        case "$arg" in
+            0|1|2|3) has_small_depth=1 ;;
+        esac
+        expect_depth=0
+        continue
+    fi
+    case "$arg" in
+        /) has_root=1 ;;
+        -maxdepth) expect_depth=1 ;;
+    esac
+done
+
+if [ "$has_root" -eq 1 ] && [ "$has_small_depth" -eq 0 ]; then
+    echo "[find-shim] Refused unbounded 'find /' (causes I/O hang). Use 'fd <pattern> <subdir>' or pass '-maxdepth 2' on a specific directory." >&2
+    exit 2
+fi
+
+if command -v timeout >/dev/null 2>&1; then
+    timeout "$TIMEOUT_SECS" "$RAW_FIND" "$@"
+    rc=$?
+    if [ "$rc" -eq 124 ]; then
+        echo "[find-shim] 'find' timed out after ${TIMEOUT_SECS}s. Prefer 'fd' (faster, respects .gitignore) or narrow the target directory." >&2
+    fi
+    exit "$rc"
+fi
+
+exec "$RAW_FIND" "$@"

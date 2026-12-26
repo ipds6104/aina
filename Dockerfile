@@ -19,10 +19,45 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3-requests \
     sqlite3 \
     poppler-utils \
+    ripgrep \
+    fd-find \
+    bat \
+    jq \
     chromium \
     fonts-liberation \
     fonts-noto-color-emoji \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -sf /usr/bin/fdfind /usr/local/bin/fd \
+    && ln -sf /usr/bin/batcat /usr/local/bin/bat
+
+# Install modern Rust-based CLI tools (multi-arch static musl/official releases) for fast, low-token agent ops
+RUN set -eu; \
+    ARCH="$(dpkg --print-architecture)"; \
+    case "$ARCH" in \
+        amd64) RUST_TARGET="x86_64-unknown-linux-musl"; YQ_BIN="yq_linux_amd64" ;; \
+        arm64) RUST_TARGET="aarch64-unknown-linux-musl"; YQ_BIN="yq_linux_arm64" ;; \
+        *) echo "Unsupported arch: $ARCH" >&2; exit 1 ;; \
+    esac; \
+    TMPD="$(mktemp -d)"; \
+    curl -fsSL "https://github.com/eza-community/eza/releases/download/v0.23.5/eza_${RUST_TARGET}.tar.gz" | tar -xz -C "$TMPD"; \
+    install -m 0755 "$TMPD/eza" /usr/local/bin/eza; \
+    curl -fsSL "https://github.com/bootandy/dust/releases/download/v1.2.8/dust-v1.2.8-${RUST_TARGET}.tar.gz" | tar -xz -C "$TMPD"; \
+    install -m 0755 "$TMPD/dust-v1.2.8-${RUST_TARGET}/dust" /usr/local/bin/dust; \
+    curl -fsSL "https://github.com/chmln/sd/releases/download/v1.1.0/sd-v1.1.0-${RUST_TARGET}.tar.gz" | tar -xz -C "$TMPD"; \
+    install -m 0755 "$TMPD/sd-v1.1.0-${RUST_TARGET}/sd" /usr/local/bin/sd; \
+    curl -fsSL "https://github.com/mikefarah/yq/releases/download/v4.55.1/${YQ_BIN}" -o /usr/local/bin/yq; \
+    chmod 0755 /usr/local/bin/yq; \
+    curl -fsSL "https://github.com/ast-grep/ast-grep/releases/download/0.51.4/app-${RUST_TARGET}.zip" -o "$TMPD/ast-grep.zip"; \
+    python3 -m zipfile -e "$TMPD/ast-grep.zip" "$TMPD/ast-grep"; \
+    install -m 0755 "$TMPD/ast-grep/ast-grep" /usr/local/bin/ast-grep; \
+    rm -rf "$TMPD"
+
+# Install global ignore rules, ripgrep config, and safe grep/find shims (prevent hangs across redeploys)
+COPY docker/cli/aina.ignore /etc/aina.ignore
+COPY docker/cli/ripgreprc /etc/ripgreprc
+COPY docker/cli/grep-shim /usr/local/bin/grep
+COPY docker/cli/find-shim /usr/local/bin/find
+RUN chmod 0755 /usr/local/bin/grep /usr/local/bin/find
 
 # Pre-install OLAP analytics engines for Parquet and tabular data
 RUN pip install --no-cache-dir --break-system-packages duckdb pyarrow
@@ -99,6 +134,8 @@ ENV SERVER_HOST=0.0.0.0 \
     PIP_BREAK_SYSTEM_PACKAGES=1 \
     PLAYWRIGHT_BROWSERS_PATH=/app/data/ms-playwright \
     UV_CACHE_DIR=/app/data/cache/uv \
+    RIPGREP_CONFIG_PATH=/etc/ripgreprc \
+    USE_BUILTIN_RIPGREP=0 \
     PATH="/app/data/bin:/app/data/python-packages/bin:/app/scripts:/root/.local/bin:/usr/local/bin:${PATH}"
 
 EXPOSE 8090

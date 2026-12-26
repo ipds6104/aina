@@ -970,7 +970,8 @@ impl PersonaEngine {
               * ATURAN DRAF BERSIH (CLEAN FORWARDABLE DRAFT):\n\
                 - Balon chat pertama: Respons atau penjelasan untuk pengguna saat ini (misal pengantar, rekap data, tautan spreadsheet, dan konfirmasi bahwa draf siap kirim ada di balon chat berikutnya).\n\
                 - Balon chat kedua (setelah `<<<SPLIT_CHAT>>>`): Wajib MURNI teks draf yang siap di-forward ke grup/orang lain (diawali langsung dari salam/judul pengumuman hingga salam penutup). DILARANG KERAS menyelipkan kalimat pengantar bot (seperti '*(Format Pesan Khusus Siap Kirim ke Grup PML di Bawah Ini)* 👇') di dalam balon draf kedua, agar pengguna bisa langsung 1-klik Forward atau Copy tanpa perlu repot mengedit atau menghapus teks di HP!\n\
-            - PERINGATAN KERAS: Gateway WhatsApp berada di URL di atas ({whatsmeow_url}), BUKAN di http://localhost:3000. DILARANG KERAS berasumsi, mem-probing, atau melakukan curl ke http://localhost:3000.\n\n\
+            - PERINGATAN KERAS: Gateway WhatsApp berada di URL di atas ({whatsmeow_url}), BUKAN di http://localhost:3000. DILARANG KERAS berasumsi, mem-probing, atau melakukan curl ke http://localhost:3000.\n\
+            - PERINTAH PENCARIAN & INSPEKSI CEPAT (ANTI-HANG): Untuk mencari teks gunakan `rg` (bukan `grep -r`), mencari file gunakan `fd` (bukan `find /`), melihat struktur folder gunakan `eza --tree --level=2 --git-ignore` (bukan `ls -R`), ukuran disk gunakan `dust -d 2`, JSON/YAML gunakan `jq`/`yq`, replace gunakan `sd`, dan pencarian kode AST gunakan `ast-grep`.\n\n\
             ---\n\
             {metacog_context}\n\n\
             ---\n\

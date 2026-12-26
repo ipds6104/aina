@@ -1,0 +1,6 @@
+# Global ripgrep config for Aina (loaded via RIPGREP_CONFIG_PATH=/etc/ripgreprc)
+--ignore-file=/etc/aina.ignore
+--max-filesize=2M
+--max-columns=400
+--max-columns-preview
+--no-messages
