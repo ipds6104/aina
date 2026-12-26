@@ -60,15 +60,19 @@ python3 skills/whatsmeow/scripts/wa_tool.py broadcast \
 The CLI will print rendered previews for each contact with `dry_run: true` without sending real WhatsApp packets.
 
 ### Step 3: Execute Live Broadcast Dispatch
-Once verified, execute the live dispatch with humanized jitter delay and audit reporting:
+Once verified, execute the live dispatch with humanized jitter delay and audit reporting.
+For larger lists (e.g. 50–70 contacts, even on a warmed SIM sharing a group), widen jitter delays, personalize `{name}`/`{role}`, and pause between batches (run detached in background if total duration > 1 minute):
 ```bash
 python3 skills/whatsmeow/scripts/wa_tool.py broadcast \
   --recipients "recipients.json" \
   --template "Halo Kak {name}, Anda diterima sebagai {role} SPKRT 2027 BPS Mempawah." \
-  --delay-min 3.0 \
-  --delay-max 6.0 \
+  --delay-min 8.0 \
+  --delay-max 18.0 \
+  --batch-size 20 \
+  --batch-pause 300 \
   --retry 3 \
   --retry-delay 2.0 \
+  --allow-partial \
   --out "output/broadcast_spkrt_report.json"
 ```
 
@@ -76,8 +80,10 @@ Available Flags:
 - `--recipients <path|json>`: Path to JSON/CSV file or inline JSON string.
 - `--csv-file <path>`: Explicit CSV input path (alternative to `--recipients`).
 - `--template <string>`: Message template containing `{placeholder}` variables.
-- `--delay-min <float>`: Minimum delay in seconds between messages (default: 3.0).
-- `--delay-max <float>`: Maximum delay in seconds between messages (default: 6.0).
+- `--delay-min <float>`: Minimum delay in seconds between messages (default: 3.0; recommended 8.0+ for 50+ contacts).
+- `--delay-max <float>`: Maximum delay in seconds between messages (default: 6.0; recommended 18.0+ for 50+ contacts).
+- `--batch-size <int>`: Optional recipients per batch before cooldown pause (default: 0 = disabled; recommended 15–20 for 50+ contacts).
+- `--batch-pause <float>`: Optional cooldown seconds between batches (default: 0.0; recommended 300–600s for 50+ contacts).
 - `--retry <int>`: Maximum retry attempts per failed recipient (default: 3).
 - `--retry-delay <float>`: Base delay in seconds before retrying (default: 2.0).
 - `--dry-run`: Parse and validate only without network calls.
@@ -87,6 +93,11 @@ Available Flags:
 ---
 
 ## 3. SOP: Verifying Message Delivery in Gateway Store
+
+> **Important Capability Boundary (Be Transparent to Users):**
+> - The current Whatsmeow gateway does **NOT** expose an `IsOnWhatsApp` active-number check endpoint yet.
+> - The current gateway logs `*events.Receipt` in memory only (not persisted in PostgreSQL), so `verify` confirms **only** that the outgoing `message_id` was accepted/stored by the gateway (`verification_scope: "gateway_store_only"`). It does **NOT** confirm recipient delivery (double tick) or read receipts (blue tick).
+> - Never tell users a message was "sudah diterima/dibaca di HP penerima" solely from `verify`.
 
 To verify whether a specific Message ID returned during dispatch exists and is formally acknowledged in the gateway store:
 ```bash

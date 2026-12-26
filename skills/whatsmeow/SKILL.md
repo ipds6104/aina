@@ -42,7 +42,7 @@ python3 skills/whatsmeow/scripts/wa_tool.py send-text --to "0896-9403-0497" --te
 # 2. Fetch recent messages from a chat (limit 30)
 python3 skills/whatsmeow/scripts/wa_tool.py recent --jid "<CHAT_JID>" --limit 30
 
-# 3. Verify message delivery status in gateway store
+# 3. Verify message recorded as sent in gateway store (NOT recipient double-tick/read receipt)
 python3 skills/whatsmeow/scripts/wa_tool.py verify --id "<MESSAGE_ID>" --jid "<CHAT_JID>"
 
 # 4. Inspect gateway uptime and daily anti-ban quota

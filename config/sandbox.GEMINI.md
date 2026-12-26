@@ -68,7 +68,9 @@
 2. **Penggunaan Tool Resmi**:
    - Selalu gunakan helper script resmi:
      `python3 .agents/skills/whatsmeow/scripts/wa_tool.py <subcommand>`
-     (Subcommand tersedia: `send-text`, `send-media`, `recent`, `search`, `stats`, `groups`, `group-info`, `export-backup`, `download-media`).
+     (Subcommand tersedia: `send-text`, `broadcast`, `verify`, `send-media`, `recent`, `search`, `stats`, `groups`, `group-info`, `export-backup`, `download-media`).
+   - Untuk chat massal (>5 kontak), baca `skills/whatsmeow/references/broadcast_and_antiban.md` (wajib `--dry-run`, personalisasi template, jitter delay, `--batch-size`/`--batch-pause`, dan jalankan di background bila durasi >1 menit).
+   - Batas verifikasi: `verify` hanya memastikan `message_id` tercatat di store gateway (belum melacak centang 2/dibaca) dan belum ada endpoint `IsOnWhatsApp` untuk cek nomor aktif.
    - Skrip ini otomatis membaca kredensial dari environment variable `$WHATSMEOW_BASE_URL` dan `$WHATSMEOW_API_KEY`.
 
 ---

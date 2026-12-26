@@ -504,6 +504,8 @@ def cmd_broadcast(args):
 
     delay_min = max(1.0, getattr(args, "delay_min", 3.0))
     delay_max = max(delay_min, getattr(args, "delay_max", 6.0))
+    batch_size = max(0, getattr(args, "batch_size", 0) or 0)
+    batch_pause = max(0.0, getattr(args, "batch_pause", 0.0) or 0.0)
     retries = getattr(args, "retry", 3)
     retry_delay = getattr(args, "retry_delay", 3.0)
     allow_partial = getattr(args, "allow_partial", False)
@@ -566,10 +568,15 @@ def cmd_broadcast(args):
             sys.stderr.write(f"[{i}/{total}] FAILED -> {name} ({target_jid}): {res.get('message')}\n")
         sys.stderr.flush()
 
-        # Humanized jitter delay between recipients (skips after last one)
+        # Humanized jitter delay between recipients (plus cooldown pause between batches)
         if i < total:
-            sleep_duration = random.uniform(delay_min, delay_max)
-            time.sleep(sleep_duration)
+            if batch_size > 0 and batch_pause > 0 and (i % batch_size == 0):
+                sys.stderr.write(f"[wa_tool:broadcast] Batch {i // batch_size} complete. Cooling down {batch_pause:.1f}s...\n")
+                sys.stderr.flush()
+                time.sleep(batch_pause)
+            else:
+                sleep_duration = random.uniform(delay_min, delay_max)
+                time.sleep(sleep_duration)
 
     summary = {
         "success": (failed_count == 0),
@@ -615,6 +622,8 @@ def cmd_verify(args):
             "error": False,
             "verified": True,
             "found": True,
+            "verification_scope": "gateway_store_only",
+            "note": "Confirms the gateway recorded the outgoing message; does not verify recipient delivery (double tick) or read receipts.",
             "message_id": msg_id,
             "chat_jid": matched.get("chat_jid") or matched.get("chat") or chat_jid,
             "sender_jid": matched.get("sender_jid") or matched.get("sender"),
@@ -1053,6 +1062,8 @@ def main():
     p_broadcast.add_argument("--template", required=True, help="Message template string with {name}, {phone}, etc., or path to template file")
     p_broadcast.add_argument("--delay-min", type=float, default=3.0, help="Minimum humanized jitter delay between recipients (default: 3.0s)")
     p_broadcast.add_argument("--delay-max", type=float, default=6.0, help="Maximum humanized jitter delay between recipients (default: 6.0s)")
+    p_broadcast.add_argument("--batch-size", type=int, default=0, help="Optional recipients per batch before cooldown pause (0 = disabled)")
+    p_broadcast.add_argument("--batch-pause", type=float, default=0.0, help="Optional cooldown pause in seconds between batches (default: 0.0)")
     p_broadcast.add_argument("--retry", type=int, default=3, help="Max retry attempts per recipient (default: 3)")
     p_broadcast.add_argument("--retry-delay", type=float, default=3.0, help="Base retry delay in seconds (default: 3.0)")
     p_broadcast.add_argument("--dry-run", action="store_true", help="Validate and preview rendered messages without sending")
